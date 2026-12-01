@@ -1,0 +1,9 @@
+{
+  "name": "mdv",
+  "version": "0.3.0",
+  "description": "Fast, live-reloading tabbed markdown reader for reviewing long docs Claude writes: outline, collapsible sections, and review comments saved inside the markdown for Claude to read and resolve.",
+  "author": { "name": "Atharva Kadlag" },
+  "homepage": "https://github.com/atharvakadlag/tools/tree/main/mdv",
+  "repository": "https://github.com/atharvakadlag/tools",
+  "keywords": ["markdown", "review", "viewer"]
+}

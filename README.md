@@ -6,10 +6,14 @@
 /plugin marketplace add atharvakadlag/tools
 /plugin install refdiff@atharva-tools
 /plugin install mmdview@atharva-tools
+/plugin install mdv@atharva-tools
+/plugin install desktop-todo@atharva-tools
 ```
 
 - **refdiff**: live browser diff of origin/develop (or any ref) against your working tree. Skill: `diff-develop`.
 - **mmdview**: live-reloading Mermaid viewer that Claude draws into and checks for render errors. Skill: `mermaid`.
+- **mdv**: fast live-reloading markdown reader for reviewing long docs, with review notes Claude reads and resolves. Skill: `mdv`.
+- **desktop-todo**: an Übersicht desktop to-do card that Claude keeps updated from `~/Desktop/TODO.md`, plus one details file per to-do in `~/Desktop/TODO-details/` that Claude writes and reads back when you point at an entry. Skill: `desktop-todo`. The widget is installed separately with `desktop-todo/install.sh`; see `desktop-todo/README.md`.
 
 Already added the marketplace? Run `/plugin marketplace update atharva-tools` to pick up new plugins.
 

@@ -7,12 +7,12 @@
 <style>
 :root{
   --bg:#f6f7f9;--panel:#fff;--fg:#1d2330;--dim:#6b7383;--line:#e3e6eb;--hover:#eef1f5;--sel:#e1e9fb;--selfg:#1f4fb8;
-  --accent:#2f6fec;--err:#c93a3a;--errbg:#fdeeee;--ok:#2e9b5b;--dot:#d5d9e0;--code:#f3f4f7;
+  --accent:#2f6fec;--tip:#2f6fec;--warn:#c76a00;--tipon:#fff;--err:#c93a3a;--errbg:#fdeeee;--ok:#2e9b5b;--dot:#d5d9e0;--code:#f3f4f7;
   color-scheme:light;
 }
 :root[data-theme=dark]{
   --bg:#15171c;--panel:#1c1f26;--fg:#dde1e8;--dim:#8b93a3;--line:#2c313b;--hover:#252a33;--sel:#24324d;--selfg:#9cbcff;
-  --accent:#6b9cff;--err:#ff7b7b;--errbg:#3a2125;--ok:#5cc98a;--dot:#2b3039;--code:#181b21;
+  --accent:#6b9cff;--tip:#6b9cff;--warn:#f5a524;--tipon:#0b1020;--err:#ff7b7b;--errbg:#3a2125;--ok:#5cc98a;--dot:#2b3039;--code:#181b21;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -51,8 +51,18 @@ main{flex:1;display:flex;min-height:0}
 #stage{flex:1;position:relative;overflow:hidden;cursor:grab;background-color:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:18px 18px;touch-action:none}
 #stage.drag{cursor:grabbing}
 #canvas{position:absolute;left:0;top:0;transform-origin:0 0}
-#canvas svg{display:block;max-width:none!important}
+#canvas svg{display:block;max-width:none!important;overflow:visible} /* tip badges may poke past the diagram's edge */
+/* labels never clip: if a box is still a hair small, the text shows past its edge rather than being cut */
+#canvas foreignObject,#probe foreignObject{overflow:visible}
+/* hidden twins of #canvas: #measure is where mermaid lays labels out (same inherited styles as the
+   canvas, with labels scaled by --grow), #probe is where the result is checked at its real size */
+#measure,#probe{position:absolute;left:-100000px;top:0;visibility:hidden;pointer-events:none}
+/* mermaid's own label style is a nowrap table-cell, which ignores its max-width: a long label measures
+   wider than the box mermaid draws for it. Labels are laid out as wrapping blocks instead (LABEL_STYLE,
+   also written into the svg), so a long one wraps and its box grows in height */
+#measure foreignObject>div{display:inline-block!important;white-space:normal!important;overflow-wrap:anywhere;max-width:var(--wrap)!important;font-size:calc(var(--grow,1)*100%)}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--dim);text-align:center;padding:24px}
+#empty[hidden],#err[hidden]{display:none}
 #empty code{background:var(--code);border:1px solid var(--line);padding:2px 6px;border-radius:4px;color:var(--fg);word-break:break-all}
 #err{position:absolute;left:12px;right:12px;bottom:12px;background:var(--errbg);color:var(--err);border:1px solid color-mix(in srgb,var(--err) 35%,transparent);border-radius:8px;padding:10px 12px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;max-height:40%;overflow:auto;cursor:auto}
 #err .h{font:600 12px -apple-system,BlinkMacSystemFont,sans-serif;margin-bottom:4px}
@@ -63,6 +73,30 @@ main{flex:1;display:flex;min-height:0}
 #src td.n{color:var(--dim);text-align:right;user-select:none;width:1%;padding-left:12px;border-right:1px solid var(--line)}
 #src tr.bad td{background:var(--errbg)}
 #src tr.bad td.n{color:var(--err)}
+/* tips: "%% tip <target>: text" comments in the diagram source. Marks live in an overlay group inside the svg
+   (stripped from exports); the card lives in #stage so it keeps its size at any zoom */
+#canvas .tk{--tipc:var(--tip)}
+#canvas .tk.warn{--tipc:var(--warn)}
+#canvas .tk .hit{fill:transparent;stroke:none;pointer-events:all;cursor:help}
+#canvas .tk .bd{pointer-events:none}
+#canvas .tk .bd circle{fill:var(--tipc);stroke:var(--panel);stroke-width:1.5px;transition:transform .12s;transform-origin:0 0}
+#canvas .tk:hover .bd circle,#canvas .tk.on .bd circle{transform:scale(1.5)}
+#tipcard{position:absolute;left:0;top:0;z-index:20;width:max-content;max-width:min(440px,calc(100% - 16px));min-width:200px;pointer-events:none;cursor:auto;
+  --tipc:var(--tip);filter:drop-shadow(0 8px 24px rgb(0 0 0/.35)) drop-shadow(0 0 1px rgb(0 0 0/.5))}
+#tipcard.warn{--tipc:var(--warn)}
+#tipcard.pin{pointer-events:auto;user-select:text}
+#tipcard[hidden]{display:none}
+#tipcard .in{background:var(--panel);color:var(--fg);border:2px solid var(--tipc);border-radius:10px;overflow:hidden;font-size:15px;line-height:1.5}
+#tipcard .th{display:flex;align-items:center;gap:8px;background:var(--tipc);color:var(--tipon);padding:6px 12px;font-weight:600;font-size:13px}
+#tipcard .th .ic{font:700 15px Georgia,serif;width:20px;height:20px;border-radius:50%;background:var(--tipon);color:var(--tipc);display:inline-flex;align-items:center;justify-content:center;flex:none}
+#tipcard .th .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tipcard .th .pn{font-weight:400;opacity:.85;font-size:11px}
+#tipcard .tb{padding:10px 14px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#tipcard .tb code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+#tipcard .ar{position:absolute;width:14px;height:14px;margin-left:-7px;background:var(--panel);border:2px solid var(--tipc);transform:rotate(45deg)}
+#tipcard.up .ar{bottom:-8px;border-top:0;border-left:0}
+#tipcard.down .ar{top:-8px;background:var(--tipc);border-bottom:0;border-right:0}
+#bTips.warn{color:var(--warn)}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:6px;font-size:12px;opacity:0;transition:opacity .15s;pointer-events:none}
 #toast.show{opacity:.92}
 kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--dim)}
@@ -80,6 +114,7 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
   <button id="bSide" title="Toggle file list (b)">☰</button>
   <span class="title" id="title"></span>
   <button id="bFollow" title="Jump to whichever diagram changed last (l)">Follow</button>
+  <button id="bTips" title="Tooltips written into the diagram as %% tip comments (i)">Tips</button>
   <button id="bSrc" title="Show source (s)">Source</button>
   <span class="sep"></span>
   <button id="bOut" title="Zoom out (-)">−</button>
@@ -101,6 +136,9 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
   </nav>
   <div id="stage">
     <div id="canvas"></div>
+    <div id="measure" aria-hidden="true"></div>
+    <div id="probe" aria-hidden="true"></div>
+    <div id="tipcard" hidden><div class="ar"></div><div class="in"><div class="th"><span class="ic">i</span><span class="nm"></span><span class="pn"></span></div><div class="tb"></div></div></div>
     <div id="empty" hidden></div>
     <div id="err" hidden></div>
   </div>
@@ -113,6 +151,7 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
   <tr><td><kbd>0</kbd></td><td>actual size</td></tr>
   <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>zoom</td></tr>
   <tr><td><kbd>s</kbd></td><td>toggle source</td></tr>
+  <tr><td><kbd>i</kbd></td><td>toggle tooltips (hover a marked element; click pins)</td></tr>
   <tr><td><kbd>l</kbd></td><td>toggle follow latest</td></tr>
   <tr><td><kbd>b</kbd></td><td>toggle file list</td></tr>
   <tr><td><kbd>c</kbd></td><td>copy source</td></tr>
@@ -131,6 +170,7 @@ const S={
   cur:null,idx:0,file:null,                        // current path, diagram index, loaded file (with sources)
   follow:store.get('follow',true),theme:store.get('theme',null),
   view:{x:0,y:0,k:1,auto:true},svgSize:null,lastSvg:'',
+  tipsOn:store.get('tips',true),tipList:[],tipShown:-1,tipPinned:false,
 };
 
 // ---------- theme ----------
@@ -155,11 +195,20 @@ function errInfo(e,d){
 function cleanup(id){for(const s of ['#'+id,'#d'+id,'#i'+id])document.querySelectorAll(s).forEach(n=>{if(!$('canvas').contains(n))n.remove()})}
 async function check(d){
   if(!d.src.trim())return {ok:false,error:'empty diagram'};
-  try{await mermaid.parse(d.src);return {ok:true}}catch(e){return errInfo(e,d)}
+  try{await mermaid.parse(d.src)}catch(e){return errInfo(e,d)}
+  const tips=parseTips(d.src);
+  if(!tips.length)return {ok:true};
+  // tips only attach to what actually rendered, so lay the diagram out once (detached) to see which targets exist
+  const id='mmdt'+(++seq);
+  try{
+    const {svg}=await mermaid.render(id,d.src);
+    const root=document.createElement('div');root.innerHTML=svg;
+    return {ok:true,tips:tips.length,unmatched:tips.filter(t=>!findAnchor(root,t.target)).map(t=>t.target)};
+  }catch{return {ok:true,tips:tips.length}}finally{cleanup(id)}
 }
 async function report(file,results){
   try{await fetch('/api/report',{method:'POST',headers:{'X-Mmdview':'1','Content-Type':'application/json'},
-    body:JSON.stringify({path:file.path,rev:file.rev,results:results.map(r=>({ok:r.ok,error:r.error||'',line:r.line||0}))})})}catch{}
+    body:JSON.stringify({path:file.path,rev:file.rev,results:results.map(r=>({ok:r.ok,error:r.error||'',line:r.line||0,tips:r.tips||0,unmatched:r.unmatched||[]}))})})}catch{}
 }
 // Parse every diagram in a file (no DOM), record and report the result.
 async function validate(file){
@@ -235,8 +284,7 @@ function render(){
     try{
       if(!d.src.trim())throw new Error('empty diagram');
       await mermaid.parse(d.src);
-      const {svg,bindFunctions}=await mermaid.render(id,d.src);
-      cleanup(id);
+      const {svg,bindFunctions}=await renderFit(id,d.src);
       if(S.file!==f||cur()!==d)return;
       setSvg(svg,bindFunctions);
       r={ok:true};
@@ -246,6 +294,49 @@ function render(){
     if(r.ok)S.shown=f.path+'@'+S.idx;
     showErr(r);drawSrc(r);
   });
+}
+// Labels a box is too small for: the text's laid-out size (unaffected by the canvas's zoom transform)
+// against its foreignObject's.
+function clipped(root){
+  let n=0;
+  for(const fo of root.querySelectorAll('foreignObject')){
+    const el=fo.firstElementChild;if(!el)continue;
+    const w=+fo.getAttribute('width')||0,h=+fo.getAttribute('height')||0;
+    if(el.scrollWidth>w+1||el.scrollHeight>h+1)n++;
+  }
+  return n;
+}
+// Mermaid sizes each box by measuring its label in a scratch element. Measure where the label will be
+// displayed (#measure inherits what #canvas does, fonts loaded, labels as wrapping blocks), write that
+// label style into the svg so the canvas and the SVG/PNG exports draw what was measured, then check the
+// result at its real size (#probe). While any label still overflows, lay out again with labels measured
+// larger, so boxes and the layout around them grow until every label fits, width and height.
+const GROW=[1,1.06,1.12,1.2,1.3,1.45],WRAP=320;
+const LABEL_STYLE=`display:inline-block;white-space:normal;overflow-wrap:anywhere;max-width:${WRAP}px;`;
+function fitLabels(root){
+  for(const fo of root.querySelectorAll('foreignObject')){
+    fo.setAttribute('style',(fo.getAttribute('style')||'')+';overflow:visible');
+    const el=fo.firstElementChild;
+    if(el&&el.tagName==='DIV')el.setAttribute('style',(el.getAttribute('style')||'')+';'+LABEL_STYLE);
+  }
+}
+async function renderFit(id,src){
+  try{await document.fonts.ready}catch{}
+  const m=$('measure'),p=$('probe');
+  m.style.setProperty('--wrap',WRAP+'px');
+  let out;
+  for(let i=0;i<GROW.length;i++){
+    const rid=i?id+'g'+i:id;
+    m.style.setProperty('--grow',GROW[i]);
+    let r;
+    try{r=await mermaid.render(rid,src,m)}finally{cleanup(rid);m.innerHTML=''}
+    p.innerHTML=r.svg;fitLabels(p);
+    const bad=clipped(p);
+    out={svg:p.innerHTML,bindFunctions:r.bindFunctions};p.innerHTML='';
+    S.lastGrow={grow:GROW[i],clipped:bad};
+    if(!bad)break;
+  }
+  return out;
 }
 function setSvg(svg,bind){
   const c=$('canvas');
@@ -260,6 +351,7 @@ function setSvg(svg,bind){
   el.style.maxWidth='none';
   S.svgSize={w,h};
   if(S.view.auto)fit(true);else applyView();
+  applyTips();
 }
 function showErr(r){
   const e=$('err');
@@ -280,7 +372,9 @@ function showEmpty(){
 function applyView(){
   const v=S.view;
   $('canvas').style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;
+  $('canvas').style.setProperty('--ik',(Math.min(Math.max(1/v.k,.8),3.5)*.9).toFixed(3)); // badges stay readable when zoomed out
   $('zoomPct').textContent=Math.round(v.k*100)+'%';
+  placeTip();
 }
 function fit(auto){
   if(!S.svgSize)return;
@@ -305,7 +399,7 @@ stage.addEventListener('wheel',ev=>{
 },{passive:false});
 let drag=null;
 stage.addEventListener('pointerdown',ev=>{
-  if(ev.button!==0||ev.target.closest('#err,a'))return;
+  if(ev.button!==0||ev.target.closest('#err,#tipcard,a'))return;
   drag={x:ev.clientX-S.view.x,y:ev.clientY-S.view.y};stage.setPointerCapture(ev.pointerId);stage.classList.add('drag');
 });
 stage.addEventListener('pointermove',ev=>{if(!drag)return;S.view.x=ev.clientX-drag.x;S.view.y=ev.clientY-drag.y;S.view.auto=false;applyView()});
@@ -340,6 +434,7 @@ $('filter').addEventListener('keydown',ev=>{if(ev.key==='Escape'||ev.key==='Ente
 setInterval(drawList,30000);
 function drawTitle(){
   const f=S.file,d=cur();
+  drawTipBtn(d?parseTips(d.src).length:0);
   if(!f){$('title').textContent=S.root;document.title='mmdview';return}
   const t=d&&d.title?` — ${d.title}`:'';
   const n=f.diagrams.length>1?` (${S.idx+1}/${f.diagrams.length})`:'';
@@ -354,6 +449,141 @@ function drawSrc(r){
   const b=el.querySelector('tr.bad');if(b&&!el.classList.contains('hide'))b.scrollIntoView({block:'nearest'});
 }
 
+// ---------- tips ----------
+// "%% tip <target>: text" (or "%% warn ..."). <target> is a node/participant id, or the visible label text
+// (quote it if it has spaces). Repeat a target's line to add lines. Mermaid ignores %% comments.
+// Mermaid's native  click <id> href "url" "tooltip"  lines are read as tips too (the click itself is disabled by securityLevel strict).
+const TIP_RE=/^\s*%%\s*(tip|warn)\s+(?:"([^"]+)"|'([^']+)'|([^\s:"']+))\s*:\s*(.*?)\s*$/i;
+function parseTips(src){
+  const by=new Map(),out=[];
+  src.split('\n').forEach((l,n)=>{
+    let m=TIP_RE.exec(l);
+    if(!m){ // Mermaid's own  click <id> [href] "url" "tooltip"  /  click <id> [call] fn "tooltip"
+      const c=/^\s*click\s+(\S+)\s+(.*)$/.exec(l);if(!c)return;
+      const q=[...c[2].matchAll(/"([^"]*)"/g)].map(x=>x[1]),url=/^(href\s+)?"/.test(c[2]);
+      const tip=url?(q.length>1?q[q.length-1]:''):q[q.length-1];
+      if(!tip)return;
+      m=[l,'tip','','',c[1],tip];
+    }
+    const target=m[2]||m[3]||m[4],kind=m[1].toLowerCase();
+    let t=by.get(target);if(!t){t={target,kind,lines:[],line:n};by.set(target,t);out.push(t)}
+    if(kind==='warn')t.kind='warn';
+    t.lines.push(m[5]);
+  });
+  return out;
+}
+const norm=s=>(s||'').replace(/\s+/g,' ').trim().toLowerCase();
+// The element a target names: by id (flowchart/state/class/ER nodes, subgraphs, sequence participants), else by label text.
+function findAnchor(root,target){
+  const t=norm(target);
+  const nodes=[...root.querySelectorAll('g.node,g.cluster')];
+  for(const g of nodes){
+    const id=g.id.replace(/^[^-]*-/,''),m=/^(?:[A-Za-z]+-)?(.*)-\d+$/.exec(id);
+    if(id===target||(m&&m[1]===target))return g;
+  }
+  for(const r of root.querySelectorAll('rect.actor-top'))if(r.getAttribute('name')===target)return r;
+  for(const g of nodes)if(norm(g.textContent)===t)return g;
+  for(const x of root.querySelectorAll('text.actor-box'))if(norm(x.textContent)===t){ // participant by its alias: anchor the top box
+    const own=x.parentNode.querySelector('rect.actor'),n=own&&own.getAttribute('name');
+    for(const r of root.querySelectorAll('rect.actor-top'))if(r.getAttribute('name')===n)return r;
+  }
+  for(const x of root.querySelectorAll('g.label,text.messageText,text.loopText,.labelText'))if(norm(x.textContent)===t)return x;
+  return null;
+}
+const SVGNS='http://www.w3.org/2000/svg';
+const mk=(n,a)=>{const e=document.createElementNS(SVGNS,n);for(const k in a)e.setAttribute(k,a[k]);return e};
+function applyTips(){
+  hideTip(true);S.tipList=[];
+  const d=cur(),svg=$('canvas').querySelector('svg');
+  if(!d||!svg)return;
+  const tips=parseTips(d.src),missing=[];
+  if(tips.length&&S.tipsOn){
+    const inv=svg.getScreenCTM()&&svg.getScreenCTM().inverse(),pad=4,g=mk('g',{class:'tipmarks'});
+    for(const t of tips){
+      const el=findAnchor(svg,t.target);
+      if(!el||!inv){missing.push(t.target);continue}
+      const b=el.getBBox(),M=inv.multiply(el.getScreenCTM());
+      const pts=[[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]].map(([x,y])=>{const p=new DOMPoint(x,y).matrixTransform(M);return [p.x,p.y]});
+      const x0=Math.min(...pts.map(p=>p[0]))-pad,x1=Math.max(...pts.map(p=>p[0]))+pad,y0=Math.min(...pts.map(p=>p[1]))-pad,y1=Math.max(...pts.map(p=>p[1]))+pad;
+      const i=S.tipList.length;
+      const cl=el.cloneNode(true);cl.querySelectorAll('br').forEach(b=>b.replaceWith('\n'));
+      const txt=(cl.textContent||'').split('\n').map(x=>x.replace(/\s+/g,' ').trim()).find(Boolean)||''; // first line of the label
+      S.tipList.push({...t,label:txt&&txt.length<=80?txt:t.target,hit:null});
+      const tk=mk('g',{class:'tk '+t.kind,'data-tip':i});
+      const box={x:x0,y:y0,width:x1-x0,height:y1-y0,rx:8};
+      const hit=mk('rect',{...box,class:'hit','data-tip':i});tk.append(hit);S.tipList[i].hit=hit;
+      const bd=mk('g',{class:'bd'});
+      bd.style.transform=`translate(${x1}px,${y0}px) scale(var(--ik,1))`;
+      bd.append(mk('circle',{r:6}));
+      tk.append(bd);g.append(tk);
+    }
+    svg.append(g);
+  }
+  S.tipMissing=missing;drawTipBtn(tips.length);
+}
+function drawTipBtn(n){
+  const b=$('bTips'),miss=S.tipMissing&&S.tipMissing.length&&S.tipsOn?S.tipMissing:[];
+  b.disabled=!n;b.classList.toggle('on',!!n&&S.tipsOn);b.classList.toggle('warn',miss.length>0);
+  b.textContent=n?'Tips '+n:'Tips';
+  b.title=!n?'No tooltips in this diagram. Add lines like  %% tip nodeId: text  to its source (i)'
+    :(S.tipsOn?'Hover an element with a dot for its tooltip, click to pin (i)':'Tooltips hidden (i)')+(miss.length?`\nNot found in the diagram: ${miss.join(', ')}`:'');
+}
+const inline=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
+function showTip(i,pin){
+  const t=S.tipList[i];if(!t||!t.hit)return;
+  const c=$('tipcard');
+  if(S.tipShown!==i||c.hidden){
+    c.className=t.kind+(S.tipPinned?' pin':'');
+    c.querySelector('.nm').textContent=t.label;
+    c.querySelector('.ic').textContent=t.kind==='warn'?'!':'i';
+    c.querySelector('.tb').innerHTML=t.lines.map(inline).join('\n');
+    c.hidden=false;S.tipShown=i;
+  }
+  if(pin!=null){S.tipPinned=pin;c.classList.toggle('pin',pin);c.querySelector('.pn').textContent=pin?'pinned · Esc to close':'';
+    S.tipList.forEach((x,k)=>x.hit&&x.hit.parentNode.classList.toggle('on',pin&&k===i))}
+  placeTip();
+}
+function hideTip(force){
+  if(S.tipPinned&&!force)return;
+  S.tipPinned=false;S.tipShown=-1;const c=$('tipcard');c.hidden=true;c.classList.remove('pin');
+  document.querySelectorAll('#canvas .tk.on').forEach(n=>n.classList.remove('on'));
+}
+function placeTip(){
+  const c=$('tipcard'),t=S.tipList[S.tipShown];
+  if(c.hidden||!t||!t.hit||!t.hit.isConnected)return;
+  const s=$('stage').getBoundingClientRect(),r=t.hit.getBoundingClientRect(),gap=14;
+  const w=c.offsetWidth,h=c.offsetHeight;
+  const cx=r.left+r.width/2-s.left;
+  let left=Math.min(Math.max(cx-w/2,8),Math.max(8,s.width-w-8));
+  let up=r.top-s.top-h-gap>=8;
+  let top=up?r.top-s.top-h-gap:r.bottom-s.top+gap;
+  if(!up&&top+h>s.height-8)top=Math.max(8,s.height-h-8); // no room either side: overlap rather than leave the stage
+  c.classList.toggle('up',up);c.classList.toggle('down',!up);
+  c.style.transform=`translate(${Math.round(left)}px,${Math.round(top)}px)`;
+  c.querySelector('.ar').style.left=Math.min(Math.max(cx-left,18),w-18)+'px';
+}
+function toggleTips(){
+  S.tipsOn=!S.tipsOn;store.set('tips',S.tipsOn);
+  $('canvas').querySelectorAll('.tipmarks').forEach(n=>n.remove());hideTip(true);
+  applyTips();toast(S.tipsOn?'Tooltips on':'Tooltips off');
+}
+stage.addEventListener('pointermove',ev=>{
+  if(drag||ev.target.closest&&ev.target.closest('#tipcard'))return;
+  const h=ev.target.closest&&ev.target.closest('[data-tip]');
+  if(h)showTip(+h.dataset.tip);else if(!S.tipPinned)hideTip();
+});
+stage.addEventListener('pointerleave',()=>hideTip());
+stage.addEventListener('wheel',()=>{if(!S.tipPinned)hideTip()},{passive:true});
+let down=null;
+stage.addEventListener('pointerdown',ev=>{down=ev.button===0?{x:ev.clientX,y:ev.clientY,tip:ev.target.closest('[data-tip]')}:null},true);
+stage.addEventListener('pointerup',ev=>{
+  const d=down;down=null;
+  if(!d||Math.hypot(ev.clientX-d.x,ev.clientY-d.y)>4||ev.target.closest('#tipcard'))return;
+  if(d.tip){const i=+d.tip.dataset.tip;if(S.tipPinned&&S.tipShown===i)hideTip(true),showTip(i);else showTip(i,true)}
+  else if(S.tipPinned)hideTip(true);
+});
+$('bTips').onclick=toggleTips;
+
 // ---------- actions ----------
 function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),1400)}
 function setFollow(on){S.follow=on;store.set('follow',on);$('bFollow').classList.toggle('on',on)}
@@ -367,6 +597,7 @@ function baseName(){return (S.file?S.file.path.split('/').pop().replace(/\.[^.]+
 function svgText(){
   const el=$('canvas').querySelector('svg');if(!el)return null;
   const c=el.cloneNode(true);c.setAttribute('xmlns','http://www.w3.org/2000/svg');
+  c.querySelectorAll('.tipmarks').forEach(n=>n.remove());
   return new XMLSerializer().serializeToString(c);
 }
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
@@ -397,8 +628,8 @@ $('bHelp').onclick=()=>$('help').hidden=false;$('help').onclick=()=>$('help').hi
 addEventListener('keydown',ev=>{
   if(ev.target.closest('input,textarea')||ev.metaKey||ev.ctrlKey||ev.altKey)return;
   const k=ev.key,act={j:()=>step(1),ArrowDown:()=>step(1),k:()=>step(-1),ArrowUp:()=>step(-1),f:()=>fit(),'0':()=>$('b100').click(),
-    '+':()=>zoomAt(1.25),'=':()=>zoomAt(1.25),'-':()=>zoomAt(.8),s:toggleSrc,l:()=>setFollow(!S.follow),b:()=>$('bSide').click(),
-    c:copySrc,t:toggleTheme,'/':()=>$('filter').focus(),'?':()=>$('help').hidden=!$('help').hidden,Escape:()=>$('help').hidden=true}[k];
+    '+':()=>zoomAt(1.25),'=':()=>zoomAt(1.25),'-':()=>zoomAt(.8),s:toggleSrc,i:toggleTips,l:()=>setFollow(!S.follow),b:()=>$('bSide').click(),
+    c:copySrc,t:toggleTheme,'/':()=>$('filter').focus(),'?':()=>$('help').hidden=!$('help').hidden,Escape:()=>{$('help').hidden=true;hideTip(true)}}[k];
   if(act){ev.preventDefault();act()}
 });
 

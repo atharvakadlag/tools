@@ -1,0 +1,9 @@
+{
+  "name": "desktop-todo",
+  "version": "0.1.0",
+  "description": "Desktop to-do card (Übersicht) that Claude keeps updated, plus a details file per to-do that Claude writes and reads back.",
+  "author": { "name": "Atharva Kadlag" },
+  "homepage": "https://github.com/atharvakadlag/tools/tree/main/desktop-todo",
+  "repository": "https://github.com/atharvakadlag/tools",
+  "keywords": ["todo", "widget", "desktop", "ubersicht"]
+}

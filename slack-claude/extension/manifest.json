@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Slack → Claude",
+  "version": "0.1.0",
+  "description": "Send Slack messages to a Claude Code session running in iTerm2.",
+  "permissions": ["storage", "contextMenus"],
+  "host_permissions": ["http://127.0.0.1:47922/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://app.slack.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}

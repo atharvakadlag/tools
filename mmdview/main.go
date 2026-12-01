@@ -61,6 +61,10 @@ type Result struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	Line  int    `json:"line,omitempty"` // file line of the error, when the parser reports one
+	// Tips is how many "%% tip" annotations the diagram has; Unmatched lists the targets that
+	// matched no node, edge label or participant, so their tooltips can't show.
+	Tips      int      `json:"tips,omitempty"`
+	Unmatched []string `json:"unmatched,omitempty"`
 }
 
 type Report struct {
@@ -487,6 +491,12 @@ func serve(ln net.Listener) error {
 						m := map[string]any{"index": i, "line": d.Line, "title": d.Title}
 						if fresh {
 							m["ok"] = rep.Results[i].OK
+							if rep.Results[i].Tips > 0 {
+								m["tips"] = rep.Results[i].Tips
+							}
+							if u := rep.Results[i].Unmatched; len(u) > 0 {
+								m["unmatched_tips"] = u
+							}
 							if !rep.Results[i].OK {
 								allOK = false
 								m["error"] = rep.Results[i].Error

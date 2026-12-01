@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""mdv: a small, fast tabbed markdown reviewer with review notes.
+
+  mdv FILE.md [FILE...] [--port N] [--no-open]   open files as tabs; live-reloads on save.
+                                                 If an mdv server is already running on the port,
+                                                 the files are added to it as tabs and focused.
+  cat x.md | mdv                                 render stdin in a one-off server (no reload, no notes)
+  mdv DIR [--recursive]                          open every .md in a folder (e.g. `mdv .`; the page also has a Folder… button) in its own
+                                                 throwaway server on a free port; running servers are untouched
+  mdv tabs [--port N]                            list the tabs of the running server
+  mdv close FILE... [--port N]                   close tabs
+
+  mdv notes FILE.md [--json] [--all]               list open notes (--all: include resolved)
+  mdv notes FILE.md --resolve ID [ID...]           mark notes resolved
+  mdv notes FILE.md --add LINE[-END] [--on TEXT] [--author A] -- TEXT
+                                                 add a note on those lines (inline on TEXT if found)
+
+Notes are stored in the markdown file itself as HTML comments:
+  <!--note:ID @author: text-->selected text<!--/note:ID-->     (on selected text)
+  <!--note:ID @author on "quote": text-->                       (on its own line, after a block)
+Resolving a note deletes its markers.
+
+Port defaults to $MDV_PORT or 7717. Open tabs are remembered across restarts.
+Page keys:  1-9 / h l switch tab · w close tab · o open file · t outline · j/k next/prev heading
+            n next note · [ ] collapse/expand all · d dark
+Select text and click "comment" (or c), or hover a block and click +, to leave a note.
+"""
+import hashlib, http.server, json, os, re, socketserver, sys, threading, time, urllib.parse, urllib.request, uuid, webbrowser
+
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "mdv")
+STORE = os.path.join(CACHE, "notes")
+LOCK = threading.Lock()
+
+
+def default_port():
+    return int(os.environ.get("MDV_PORT") or 7717)
+
+
+# ---------- notes storage (sidecar JSON per file, outside the repo) ----------
+
+def notes_path(md):
+    h = hashlib.sha1(md.encode()).hexdigest()[:12]
+    return os.path.join(STORE, f"{os.path.basename(md)}-{h}.json")
+
+
+def load_notes(md):
+    try:
+        with open(notes_path(md)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def save_notes(md, notes):
+    os.makedirs(STORE, exist_ok=True)
+    p = notes_path(md)
+    with open(p + ".tmp", "w") as f:
+        json.dump(notes, f, indent=1)
+    os.replace(p + ".tmp", p)
+
+
+def add_note(md, line, end, text, quote, author):
+    with LOCK:
+        notes = load_notes(md)
+        n = {"id": uuid.uuid4().hex[:6], "line": line, "end": end, "quote": quote[:400],
+             "text": text, "author": author, "resolved": False, "at": int(time.time())}
+        notes.append(n)
+        save_notes(md, notes)
+        return n
+
+
+def resolve_notes(md, ids, resolved=True):
+    with LOCK:
+        notes, hit = load_notes(md), []
+        for n in notes:
+            if n["id"] in ids:
+                n["resolved"] = resolved
+                hit.append(n["id"])
+        save_notes(md, notes)
+        return hit
+
+
+# ---------- in-file notes: HTML comments inside the markdown itself ----------
+#   inline (on selected text):  <!--note:ID @author: text-->selected text<!--/note:ID-->
+#   block (after a block):      <!--note:ID @author on "quote": text-->   on a line of its own
+# Note text is one line: newlines are stored as \n and "-->" as "--&gt;".
+
+NOTE_RE = re.compile(r'<!--note:(\w+) @([^\s:]+)(?: on "([^"\n]*)")?: ((?:(?!-->)[^\n])*)-->')
+FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
+
+
+def enc(t):
+    return re.sub(r'\s*\n\s*', r'\\n', t.strip().replace("\r", "")).replace("-->", "--&gt;")
+
+
+def dec(t):
+    return t.replace("\\n", "\n").replace("--&gt;", "-->")
+
+
+def fenced(lines):
+    """Per line: is it part of a fenced code block (fence lines included)."""
+    out, fence = [], None
+    for l in lines:
+        m = FENCE_RE.match(l)
+        if fence:
+            out.append(True)
+            s = l.strip()
+            if m and s[0] == fence[0] and len(m.group(1)) >= len(fence) and not s[len(m.group(1)):].strip():
+                fence = None
+        else:
+            out.append(bool(m))
+            fence = m.group(1) if m else None
+    return out
+
+
+def read(p):
+    with open(p, encoding="utf-8", errors="replace", newline="") as f:
+        return f.read()
+
+
+def file_notes(src):
+    fz, out = fenced(src.split("\n")), []
+    for m in NOTE_RE.finditer(src):
+        ln = src.count("\n", 0, m.start())
+        if fz[ln]:
+            continue
+        nid, author, on, text = m.groups()
+        e = re.compile(r"<!--/note:%s-->" % re.escape(nid)).search(src, m.end())
+        quote = re.sub(r"<!--[\s\S]*?-->", "", src[m.end():e.start()]) if e else (on or "")
+        out.append({"id": nid, "line": ln + 1, "author": author, "text": dec(text), "quote": dec(quote).strip(),
+                    "inline": bool(e), "resolved": False, "file": True})
+    return out
+
+
+def locate(seg, sel, occ):
+    """Span of the rendered selection `sel` in markdown source `seg`, skipping existing comments."""
+    sel = sel.strip()
+    if not sel or len(sel) > 2000:
+        return None
+    masked = re.sub(r"<!--[\s\S]*?-->", lambda m: "\0" * len(m.group()), seg)
+    spans = [m.span() for m in re.finditer(re.escape(sel), masked)]
+    if not spans:  # the source has markup the rendered text doesn't: **, `, [..](url), list markers
+        gap = r"(?:[*_~`\\\0\[]|\]\([^)\n]*\)|\]\[[^\]\n]*\]|<[^>\n]*>)*"
+        ws = r"(?:\s|[-*+>|]\s|\d+[.)]\s|#+\s)+"
+        parts = [gap + ws + gap if p.isspace() else gap.join(map(re.escape, p)) for p in re.split(r"(\s+)", sel) if p]
+        try:
+            spans = [m.span() for m in re.finditer("".join(parts), masked)]
+        except re.error:
+            spans = []
+    if not spans:
+        return None
+    return spans[occ] if 0 <= occ < len(spans) else spans[0]
+
+
+def insert_note(md, line, end, text, sel, author, occ=0, m=None, extend=False, inline=True):
+    """Write a note into the file. Inline around `sel` when it can be found in lines line..end, else a
+    comment line after the block. Returns (id, inline), or None when the file changed since version m."""
+    with LOCK:
+        if m is not None and str(mtime(md)) != str(m):
+            return None
+        src = read(md)
+        lines = src.split("\n")
+        fz = fenced(lines)
+        line = max(1, min(line, len(lines)))
+        end = max(line, min(end, len(lines)))
+        nid, body = uuid.uuid4().hex[:6], enc(text)
+        if extend:  # from the CLI: widen to the end of the paragraph / code block
+            while end < len(lines) and (fz[end] or lines[end].strip()):
+                end += 1
+        first = lines[line - 1]
+        if inline and sel and not fz[line - 1] and not first.startswith(("    ", "\t")) and not first.lstrip().startswith("<"):
+            seg = "\n".join(lines[line - 1:end])
+            sp = locate(seg, sel, occ)
+            if sp:
+                s, e = sp
+                ls = seg.rfind("\n", 0, s) + 1
+                touched = range(line - 1 + seg.count("\n", 0, s), line + seg.count("\n", 0, e))
+                if not any(fz[i] for i in touched) and seg[ls:s].count("`") % 2 == 0 and seg[s:e].count("`") % 2 == 0:
+                    seg = f"{seg[:s]}<!--note:{nid} @{author}: {body}-->{seg[s:e]}<!--/note:{nid}-->{seg[e:]}"
+                    lines[line - 1:end] = seg.split("\n")
+                    with open(md, "w", encoding="utf-8", newline="") as f:
+                        f.write("\n".join(lines))
+                    return nid, True
+        i = end
+        on = ' on "%s"' % enc(re.sub(r"\s+", " ", sel.strip()))[:160].replace('"', "'") if sel and sel.strip() else ""
+        new = ([""] if i > 0 and lines[i - 1].strip() else []) + [f"<!--note:{nid} @{author}{on}: {body}-->"]
+        if i < len(lines) and lines[i].strip():
+            new.append("")
+        lines[i:i] = new
+        with open(md, "w", encoding="utf-8", newline="") as f:
+            f.write("\n".join(lines))
+        return nid, False
+
+
+def remove_file_notes(md, ids):
+    """Delete the markers of these notes from the file (keeping the text they wrapped)."""
+    with LOCK:
+        src, hit = read(md), []
+        for nid in ids:
+            q = re.escape(nid)
+            body = r"<!--note:%s (?:(?!-->)[^\n])*-->" % q
+            src, k1 = re.subn(r"(?:\n[ \t]*)?(?:^|\n)[ \t]*%s[ \t]*(?=\n|$)" % body, "", src)
+            src, k2 = re.subn(body, "", src)
+            src = re.sub(r"<!--/note:%s-->" % q, "", src)
+            if k1 or k2:
+                hit.append(nid)
+        if hit:
+            with open(md, "w", encoding="utf-8", newline="") as f:
+                f.write(src)
+        return hit
+
+
+def all_notes(md):
+    """Open in-file notes plus any legacy sidecar notes."""
+    try:
+        fn = file_notes(read(md))
+    except OSError:
+        fn = []
+    return fn + load_notes(md)
+
+
+def resolve_any(md, ids):
+    hit = remove_file_notes(md, ids)
+    return hit + resolve_notes(md, set(ids) - set(hit))
+
+
+def notes_cli(argv):
+    if not argv:
+        sys.exit("usage: mdv notes FILE.md [--json] [--all] [--resolve ID...] [--add LINE[-END] [--on TEXT] -- TEXT]")
+    md = os.path.abspath(argv[0])
+    if not os.path.isfile(md):
+        sys.exit(f"mdv: no such file: {argv[0]}")
+    rest = argv[1:]
+    if "--resolve" in rest:
+        ids = [a for a in rest[rest.index("--resolve") + 1:] if not a.startswith("--")]
+        hit = resolve_any(md, ids)
+        missing = set(ids) - set(hit)
+        print(f"resolved {len(hit)}" + (f"; not found: {' '.join(sorted(missing))}" if missing else ""))
+        return
+    if "--add" in rest:
+        opts = rest[:rest.index("--")] if "--" in rest else rest
+        spec = opts[opts.index("--add") + 1]
+        author = opts[opts.index("--author") + 1] if "--author" in opts else "claude"
+        on = opts[opts.index("--on") + 1] if "--on" in opts else ""
+        text = " ".join(rest[rest.index("--") + 1:]) if "--" in rest else ""
+        if not text:
+            sys.exit("mdv: note text required after --")
+        a, _, b = spec.partition("-")
+        line, end = int(a), int(b or a)
+        nid, inline = insert_note(md, line, end, text, on, re.sub(r"[\s:]", "", author) or "claude", extend=True)
+        where = "inline on the --on text" if inline else ("as a block note (--on text not found)" if on else "as a block note")
+        print(f"added note {nid} at {os.path.basename(md)}:{line} {where}")
+        return
+    notes = all_notes(md)
+    if "--all" not in rest:
+        notes = [n for n in notes if not n["resolved"]]
+    if "--json" in rest:
+        print(json.dumps(notes, indent=1))
+        return
+    if not notes:
+        print("no open notes")
+        return
+    print(f"# {len(notes)} note(s) on {md}\n")
+    for n in notes:
+        rng = f"{n['line']}" + (f"-{n['end']}" if n.get("end", n["line"]) != n["line"] else "")
+        tag = " (resolved)" if n["resolved"] else "" if n.get("file") else " (sidecar)"
+        print(f"## [{n['id']}] {os.path.basename(md)}:{rng} by {n['author']}{tag}")
+        if n.get("quote"):
+            print("\n".join("> " + l for l in n["quote"].splitlines()[:8]))
+        print(f"\n{n['text']}\n")
+
+
+# ---------- page ----------
+
+PAGE = r"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mdv</title>
+<link rel="stylesheet" id="hl" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<style>
+:root{--bg:#fbfaf7;--fg:#1f2328;--mut:#6a737d;--line:#e6e2da;--code:#f3f1ec;--acc:#c2410c;--side:#f4f2ed;--hi:#fff3c4;--note:#fff8e6;--noteb:#f0c36d;--tabw:210px}
+:root.dark{--bg:#16171a;--fg:#e6e6e3;--mut:#8b8f96;--line:#2c2e33;--code:#1f2125;--acc:#fb923c;--side:#1b1c20;--hi:#3a3420;--note:#2a2518;--noteb:#8a6a2a}
+*{box-sizing:border-box}
+html{scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;-webkit-font-smoothing:antialiased}
+#tabs{position:fixed;top:0;left:0;bottom:0;width:var(--tabw);display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:8px 6px;background:var(--side);border-right:1px solid var(--line);z-index:10;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;font:13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+#tabs::-webkit-scrollbar{display:none}
+.tab{display:flex;align-items:center;gap:6px;height:32px;padding:0 5px 0 10px;border-radius:8px;color:var(--mut);cursor:pointer;white-space:nowrap;flex-shrink:0;user-select:none}
+.tab:hover{color:var(--fg);background:color-mix(in srgb,var(--line) 60%,transparent)}
+.tab.on{background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--line)}
+.tab .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tab .dir{color:var(--mut);font-size:11.5px;overflow:hidden;text-overflow:ellipsis}
+.tab .b{font-size:11px;background:var(--noteb);color:var(--fg);border-radius:8px;padding:2px 6px;margin-left:auto}
+.tab .mod{width:6px;height:6px;border-radius:50%;background:var(--acc);flex-shrink:0}
+.tab.gone .nm{text-decoration:line-through}
+.tab .x{border:0;background:none;color:var(--mut);width:18px;height:18px;border-radius:4px;cursor:pointer;opacity:0;font-size:15px;line-height:18px;padding:0;flex-shrink:0;margin-left:auto}
+.tab .b+.x{margin-left:0}
+.tab:hover .x,.tab.on .x{opacity:1}
+.tab .x:hover{background:var(--line);color:var(--fg)}
+#add{border:0;background:none;color:var(--mut);font-size:13px;text-align:left;height:32px;padding:0 10px;cursor:pointer;flex-shrink:0;border-radius:8px}
+#add:hover{color:var(--acc);background:color-mix(in srgb,var(--line) 60%,transparent)}
+#opn,#fld{border:1px solid var(--bd,#8884);background:none;color:var(--mut);font-size:12px;height:24px;padding:0 9px;margin:6px 4px 0;cursor:pointer;flex-shrink:0;border-radius:5px}
+#opn:hover,#fld:hover{color:var(--acc);border-color:var(--acc)}
+#openf{flex-shrink:0;width:100%;font:12.5px ui-monospace,"SF Mono",Menlo,monospace;background:var(--bg);color:var(--fg);border:1px solid var(--acc);border-radius:6px;padding:6px 8px;outline:0}
+#side{position:fixed;top:0;left:var(--tabw);bottom:0;width:280px;overflow:auto;background:var(--side);border-right:1px solid var(--line);padding:18px 10px 40px;font-size:13.5px;line-height:1.45;transition:transform .15s}
+body.notoc #side{transform:translateX(calc(-100% - var(--tabw)))}
+#side .meta{color:var(--mut);font-size:12px;padding:0 8px 12px;border-bottom:1px solid var(--line);margin-bottom:8px}
+#side .meta b{color:var(--fg);display:block;font-size:13px;margin-bottom:2px;word-break:break-all}
+#nc{display:none;margin-top:6px;color:var(--acc);cursor:pointer}
+#side a{display:block;color:var(--mut);text-decoration:none;padding:3px 8px;border-radius:5px;border-left:2px solid transparent}
+#side a:hover{color:var(--fg);background:var(--line)}
+#side a.on{color:var(--fg);border-left-color:var(--acc);background:var(--line)}
+#side a.l1{color:var(--fg);font-weight:600;margin-top:6px}
+#side a.l3{padding-left:22px}#side a.l4,#side a.l5,#side a.l6{padding-left:36px;font-size:12.5px}
+#side a .dot{color:var(--acc);margin-left:4px}
+main{margin-left:calc(var(--tabw) + 280px);padding:48px 40px 40vh;transition:margin .15s}
+body.notoc main{margin-left:var(--tabw)}
+#doc{max-width:780px;margin:0 auto;position:relative}
+#bar{position:fixed;top:0;left:var(--tabw);height:2px;background:var(--acc);z-index:9;width:0}
+.empty{color:var(--mut);text-align:center;margin-top:20vh;font-size:15px}
+.empty code{font-size:13px}
+h1,h2,h3,h4,h5,h6{line-height:1.3;margin:2em 0 .6em;font-weight:650;position:relative}
+h1{font-size:2em;margin-top:.4em;letter-spacing:-.02em}
+h2{font-size:1.45em;padding-bottom:.3em;border-bottom:1px solid var(--line)}
+h3{font-size:1.18em}h4{font-size:1em}
+h2,h3,h4{cursor:pointer}
+.closed::after{content:" …";color:var(--mut);font-weight:400}
+.hide{display:none!important}
+p,ul,ol,blockquote,table,pre{margin:0 0 1.1em}
+a{color:var(--acc)}
+li{margin:.25em 0}li>p{margin:0 0 .4em}
+ul ul,ol ol,ul ol,ol ul{margin:.2em 0}
+li:has(>input[type=checkbox]){list-style:none;margin-left:-1.3em}
+blockquote{border-left:3px solid var(--acc);margin-left:0;padding:.2em 1em;color:var(--mut);background:var(--code);border-radius:0 6px 6px 0}
+code{font:.86em/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:var(--code);padding:.15em .35em;border-radius:4px}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow:auto;position:relative}
+pre code{background:none;padding:0;font-size:13.5px}
+pre .cp{position:absolute;top:6px;right:6px;font:12px sans-serif;border:1px solid var(--line);background:var(--bg);color:var(--mut);border-radius:5px;padding:2px 8px;cursor:pointer;opacity:0}
+pre:hover .cp{opacity:1}
+.hljs{background:none!important}
+.tw{overflow-x:auto;margin:0 0 1.1em calc((100% - var(--fullw,100%))/2);width:var(--fullw,100%)}
+table{border-collapse:collapse;font-size:.92em;margin:0}
+table:not(.fixed){width:100%}
+th,td{border:1px solid var(--line);padding:6px 12px;text-align:left;vertical-align:top;height:auto;overflow-wrap:break-word}
+table:not(.fixed) th,table:not(.fixed) td{min-width:4em}
+table.fixed{table-layout:fixed}
+table.fixed th,table.fixed td{overflow-wrap:anywhere}
+th{position:relative}
+th .rs{position:absolute;top:0;right:-4px;width:8px;height:100%;cursor:col-resize;z-index:1;user-select:none;border-radius:2px}
+th .rs:hover,th .rs.drag{background:color-mix(in srgb,var(--acc) 45%,transparent)}
+body.resizing,body.resizing *{cursor:col-resize!important;user-select:none!important}
+th{background:var(--code)}tr:nth-child(2n) td{background:color-mix(in srgb,var(--code) 45%,transparent)}
+hr{border:0;border-top:1px solid var(--line);margin:2.5em 0}
+img{max-width:100%}
+.flash{animation:fl 1.2s}@keyframes fl{from{background:var(--hi)}to{background:transparent}}
+.noted{box-shadow:-14px 0 0 -11px var(--noteb)}
+#plus{position:absolute;left:-34px;width:22px;height:22px;border-radius:50%;border:1px solid var(--line);background:var(--bg);color:var(--mut);font:16px/20px sans-serif;text-align:center;cursor:pointer;display:none;padding:0}
+#plus:hover{color:var(--acc);border-color:var(--acc)}
+.note,.nform{background:var(--note);border:1px solid var(--noteb);border-radius:8px;padding:8px 12px;margin:-.4em 0 1.1em;font-size:14.5px;line-height:1.5}
+.note .h{font-size:12px;color:var(--mut);display:flex;gap:8px;align-items:center}
+.note .h b{color:var(--fg)}.note .h .x{margin-left:auto;cursor:pointer;border:0;background:none;color:var(--mut);font-size:12px}
+.note .h .x:hover{color:var(--acc)}
+.note .q{font-size:12.5px;color:var(--mut);border-left:2px solid var(--noteb);padding-left:8px;margin:4px 0;white-space:pre-wrap;max-height:4.5em;overflow:hidden}
+.note .t{white-space:pre-wrap}
+.note.claude{border-style:dashed}
+.nform textarea{width:100%;min-height:70px;font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;resize:vertical}
+.nform .r{display:flex;gap:8px;justify-content:flex-end;margin-top:6px;font-size:12px;color:var(--mut);align-items:center}
+.nform button{font:13px sans-serif;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:5px;padding:3px 12px;cursor:pointer}
+.nform button.p{background:var(--acc);border-color:var(--acc);color:#fff}
+mark.cm{background:color-mix(in srgb,var(--noteb) 30%,transparent);color:inherit;border-bottom:2px solid var(--noteb);border-radius:2px;cursor:pointer;padding:0}
+mark.cm.on{background:color-mix(in srgb,var(--noteb) 70%,transparent)}
+#cbtn{position:absolute;display:none;z-index:8;font:13px -apple-system,BlinkMacSystemFont,sans-serif;border:1px solid var(--noteb);background:var(--note);color:var(--fg);border-radius:6px;padding:3px 10px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+#cbtn:hover{border-color:var(--acc);color:var(--acc)}
+#orph:empty{display:none}#orph{margin-bottom:2em}
+#toast{position:fixed;bottom:16px;right:16px;background:var(--fg);color:var(--bg);font-size:13px;padding:6px 12px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:11}
+#toast.show{opacity:.9}
+@media (max-width:900px){:root{--tabw:160px}#side{transform:translateX(calc(-100% - var(--tabw)))}body.toc #side{transform:none}main{margin-left:var(--tabw);padding:28px 18px 40vh}#plus{left:-26px}}
+@media print{mark.cm{background:none;border:0}#tabs,#side,#bar,#toast,#plus,#cbtn,.note{display:none}main{margin:0;padding:0}}
+</style></head><body>
+<div id="tabs"></div>
+<div id="bar"></div>
+<nav id="side"><div class="meta"><b id="ttl"></b><span id="stats"></span><div id="nc"></div></div><div id="toc"></div></nav>
+<main><div id="orph"></div><article id="doc"></article></main>
+<button id="plus" title="add note">+</button>
+<button id="cbtn" title="comment on the selection (c)">💬 comment</button>
+<div id="toast"></div>
+<script>
+const root=document.documentElement;
+let dk;try{dk=localStorage.mdvDark}catch(e){}
+function setDark(on){root.classList.toggle("dark",on);document.getElementById("hl").href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github"+(on?"-dark":"")+".min.css"}
+setDark(dk?dk==="1":matchMedia("(prefers-color-scheme: dark)").matches);
+const doc=document.getElementById("doc"),toc=document.getElementById("toc"),plus=document.getElementById("plus"),tabsEl=document.getElementById("tabs");
+// tabs: server list; views: per-tab client state (scroll, folds, cached md); globals mirror the active view
+let tabs=[],active=null,sv="",fseq=null,views={};
+let heads=[],ver=null,closed=new Set(),notes=[],fileNotes=[],formOpen=null;
+let saved;try{saved=sessionStorage.mdvTab}catch(e){}
+const V=id=>views[id]||(views[id]={y:0,closed:new Set(),md:null,v:null,m:null,notes:[]});
+const curTab=()=>tabs.find(t=>t.id===active);
+const live=()=>!!curTab()?.live;
+const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function slug(s,seen){let b=s.toLowerCase().replace(/[^\w\- ]+/g,"").trim().replace(/\s+/g,"-")||"s",k=b,i=1;while(seen.has(k))k=b+"-"+i++;seen.add(k);return k}
+function toast(m){const t=document.getElementById("toast");t.textContent=m;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),1200)}
+const post=(p,body)=>fetch(p,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+let mermaidP=null;
+const blocks=()=>[...doc.children].filter(e=>e.dataset.line);
+// y: scroll position to restore; undefined = follow location.hash
+async function render(md,y){
+  // render top-level tokens one by one so each block knows its source line
+  const src=prep(md);
+  const toks=marked.lexer(src,{gfm:true});let line=1;doc.innerHTML="";
+  for(const t of toks){const n=(t.raw.match(/\n/g)||[]).length;
+    if(t.type!=="space"){const a=[t];a.links=toks.links;const tpl=document.createElement("template");tpl.innerHTML=marked.parser(a,{gfm:true});
+      const lead=t.raw.match(/^\n*/)[0].length,end=line+lead+(t.raw.slice(lead).trimEnd().match(/\n/g)||[]).length;
+      for(const el of tpl.content.children){el.dataset.line=line+lead;el.dataset.end=Math.max(line+lead,end)}
+      doc.append(tpl.content)}
+    line+=n}
+  wrapMarks();
+  const seen=new Set();
+  heads=[...doc.querySelectorAll("h1,h2,h3,h4,h5,h6")];
+  toc.innerHTML="";
+  heads.forEach(h=>{h.id=slug(h.textContent,seen);const a=document.createElement("a");a.href="#"+h.id;a.textContent=h.textContent;a.className="l"+h.tagName[1];a.onclick=e=>{e.preventDefault();openTo(h);h.scrollIntoView();history.replaceState(0,0,"#"+h.id)};toc.appendChild(a);h._a=a;
+    if(/H[234]/.test(h.tagName))h.onclick=()=>toggle(h)});
+  doc.querySelectorAll("pre code").forEach(c=>{
+    if(c.className.includes("language-mermaid")){const d=document.createElement("pre");d.className="mermaid";d.textContent=c.textContent;c.parentNode.replaceWith(d);return}
+    hljs.highlightElement(c);const b=document.createElement("button");b.className="cp";b.textContent="copy";b.onclick=()=>{navigator.clipboard.writeText(c.textContent);toast("copied")};c.parentNode.appendChild(b)});
+  // wrap tables in a horizontal scroller; the wrapper takes over the block's source-line data
+  doc.querySelectorAll("table").forEach((t,i)=>{const w=document.createElement("div");w.className="tw";
+    if(t.dataset.line){w.dataset.line=t.dataset.line;w.dataset.end=t.dataset.end;delete t.dataset.line;delete t.dataset.end}
+    t.replaceWith(w);w.append(t);setupTable(t,i)});
+  placeNotes();
+  heads.forEach(h=>{if(closed.has(h.id))toggle(h,true)});
+  const words=src.replace(/[\uE000\uE002]\w+\uE001/g,"").split(/\s+/).length;
+  document.getElementById("stats").textContent=words.toLocaleString()+" words · "+Math.max(1,Math.round(words/230))+" min · "+heads.length+" sections";
+  if(y!==undefined)scrollTo(0,y);else if(location.hash){const t=document.getElementById(location.hash.slice(1));t&&t.scrollIntoView()}else scrollTo(0,0);
+  spy();
+  if(doc.querySelector(".mermaid")){const id=active;try{mermaidP=mermaidP||import("https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs").then(m=>m.default);const m=await mermaidP;if(id!==active)return;m.initialize({startOnLoad:false,theme:root.classList.contains("dark")?"dark":"default"});await m.run({querySelector:".mermaid"});if(y!==undefined)scrollTo(0,y)}catch(e){}}
+}
+// ----- resizable table columns: drag a header's right edge; double-click it to reset. Widths are kept per tab -----
+// tables break out of the reading column to the full content width of <main>
+const mainEl=document.querySelector("main");
+new ResizeObserver(()=>{const cs=getComputedStyle(mainEl);doc.style.setProperty("--fullw",Math.max(doc.clientWidth,mainEl.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight))+"px")}).observe(mainEl);
+const colsOf=t=>[...(t.tHead?.rows[0]?.cells||[])];
+function setupTable(t,i){const ths=colsOf(t);if(!ths.length)return;
+  ths.forEach((th,c)=>{const h=document.createElement("span");h.className="rs";h.title="drag to resize · double-click to reset";
+    h.onclick=e=>e.stopPropagation();h.ondblclick=e=>{e.stopPropagation();resetTable(t,i)};
+    h.onmousedown=e=>startResize(e,t,i,c,h);th.append(h)});
+  const ws=active&&V(active).cols?.[i];if(ws&&ws.length===ths.length)applyWidths(t,ws)}
+function applyWidths(t,ws){t.classList.add("fixed");colsOf(t).forEach((th,c)=>th.style.width=ws[c]+"px");t.style.width=ws.reduce((a,b)=>a+b,0)+"px"}
+function resetTable(t,i){t.classList.remove("fixed");t.style.width="";colsOf(t).forEach(th=>th.style.width="");const v=active&&V(active);if(v?.cols)delete v.cols[i]}
+function startResize(e,t,i,c,h){if(e.button)return;e.preventDefault();e.stopPropagation();
+  const ws=colsOf(t).map(th=>Math.round(th.getBoundingClientRect().width));applyWidths(t,ws);
+  const x0=e.clientX,w0=ws[c];h.classList.add("drag");document.body.classList.add("resizing");
+  const mv=ev=>{ws[c]=Math.max(40,Math.round(w0+ev.clientX-x0));applyWidths(t,ws)};
+  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);h.classList.remove("drag");document.body.classList.remove("resizing");
+    if(active){const v=V(active);(v.cols||(v.cols={}))[i]=ws.slice()}};
+  addEventListener("mousemove",mv);addEventListener("mouseup",up)}
+function showEmpty(msg){heads=[];doc.innerHTML=`<div class="empty">${msg}</div>`;toc.innerHTML="";document.getElementById("orph").innerHTML="";document.getElementById("stats").textContent="";document.getElementById("nc").style.display="none";spy()}
+// ----- tabs -----
+function renderTabs(){
+  const n={};tabs.forEach(t=>n[t.name]=(n[t.name]||0)+1);
+  tabsEl.innerHTML="";
+  for(const t of tabs){const e=document.createElement("div"),v=views[t.id];
+    const mod=t.id!==active&&v&&v.m!==null&&v.m!==t.m&&!t.missing;
+    e.className="tab"+(t.id===active?" on":"")+(t.missing?" gone":"");e.title=t.id;
+    e.innerHTML=`${mod?'<span class="mod" title="changed since you looked"></span>':""}<span class="nm">${esc(t.name)}</span>${n[t.name]>1&&t.dir?`<span class="dir">${esc(t.dir)}/</span>`:""}${t.notes?`<span class="b" title="open notes">${t.notes}</span>`:""}<button class="x" title="close (w)">×</button>`;
+    e.onclick=()=>switchTo(t.id);
+    e.onauxclick=ev=>{if(ev.button===1){ev.preventDefault();closeTab(t.id)}};
+    e.querySelector(".x").onclick=ev=>{ev.stopPropagation();closeTab(t.id)};
+    tabsEl.append(e);if(t.id===active)requestAnimationFrame(()=>e.scrollIntoView({block:"nearest"}))}
+  const opn=document.createElement("button");opn.id="opn";opn.title="choose a file in Finder";opn.textContent="Open…";opn.onclick=pickFile;tabsEl.append(opn);
+  const fld=document.createElement("button");fld.id="fld";fld.title="choose a folder; opens every .md inside it";fld.textContent="Folder…";fld.onclick=()=>pickFile(true);tabsEl.append(fld);
+  const add=document.createElement("button");add.id="add";add.title="open file (o)";add.textContent="+";add.onclick=openPrompt;tabsEl.append(add);
+  const t=curTab();document.title=t?t.name+" · mdv":"mdv";document.getElementById("ttl").textContent=t?t.name:"mdv";
+}
+function switchTo(id){
+  if(id===active)return;
+  if(active)V(active).y=scrollY;
+  formOpen?.remove();formOpen=null;plus.style.display="none";
+  active=id;try{sessionStorage.mdvTab=id}catch(e){}
+  const v=V(id);closed=v.closed;notes=v.notes;ver=v.v;
+  renderTabs();
+  if(v.md!==null)render(v.md,v.y);else{heads=[];doc.innerHTML="";toc.innerHTML=""}
+  kick();
+}
+function closeTab(id){
+  const i=tabs.findIndex(t=>t.id===id);if(i<0)return;
+  const next=tabs[i+1]||tabs[i-1];tabs=tabs.filter(t=>t.id!==id);
+  if(id===active){active=null;if(next)switchTo(next.id);else{renderTabs();showEmpty(emptyMsg)}}else renderTabs();
+  delete views[id];post("/close",{id});
+}
+async function pickFile(folder){
+  const b=document.getElementById(folder===true?"fld":"opn");if(b){b.disabled=true;b.textContent="Choosing…"}
+  try{const r=await post("/pick",{folder:folder===true});const j=await r.json();
+    if(j.error)toast(j.error);
+    else if(j.empty)toast("no markdown files in that folder");
+    else if(j.id){if(j.count>1)toast(`opened ${j.count} files`);renderTabs();kick();if(tabs.some(t=>t.id===j.id))switchTo(j.id)}}
+  catch(e){toast("picker failed")}
+  renderTabs();
+}
+function openPrompt(){
+  if(document.getElementById("openf"))return document.getElementById("openf").focus();
+  const inp=document.createElement("input");inp.id="openf";inp.placeholder="path/to/file.md (file or folder, relative to this tab, or ~/…)";inp.spellcheck=false;
+  document.getElementById("add").replaceWith(inp);inp.focus();
+  const done=()=>renderTabs();
+  inp.onblur=done;
+  inp.onkeydown=async e=>{if(e.key==="Escape")return inp.blur();if(e.key!=="Enter")return;const p=inp.value.trim();if(!p)return inp.blur();
+    const r=await post("/open",{path:p,base:live()?active:null});
+    if(r.ok){inp.onblur=null;const j=await r.json();renderTabs();kick();if(tabs.some(t=>t.id===j.id))switchTo(j.id)}else{toast("no such file or folder");inp.select()}}
+}
+const emptyMsg="No files open.<br><br>Run <code>mdv FILE.md</code> or press <code>o</code> to open one.";
+// ----- notes -----
+// In-file notes are HTML comments in the markdown:  <!--note:ID @who: text-->sel<!--/note:ID-->  (inline)
+// or a line of its own:  <!--note:ID @who on "quote": text-->  (after a block). Before lexing they become
+// private-use sentinels (same line count), which wrapMarks() turns into <mark>s.
+const NS=/<!--note:(\w+) @([^\s:]+)(?: on "([^"\n]*)")?: ((?:(?!-->)[^\n])*)-->/g,NE=/<!--\/note:(\w+)-->/g;
+const dec=s=>s.replace(/\\n/g,"\n").replace(/--&gt;/g,"-->");
+function prep(md){const ls=md.split("\n");let fence=null;fileNotes=[];
+  ls.forEach((l,i)=>{const f=l.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if(fence){const t=l.trim();if(f&&t[0]===fence[0]&&f[1].length>=fence.length&&!t.slice(f[1].length).trim())fence=null;return}
+    if(f){fence=f[1];return}
+    if(!l.includes("<!--"))return;
+    const blk=!l.replace(NS,"").trim();
+    ls[i]=l.replace(NS,(m,id,author,on,t)=>{fileNotes.push({id,author,text:dec(t),quote:on?dec(on):"",line:i+1,file:true,blk});return blk?"":`\uE000${id}\uE001`})
+      .replace(NE,(m,id)=>`\uE002${id}\uE001`)});
+  return ls.join("\n")}
+function wrapMarks(){
+  const w=document.createTreeWalker(doc,NodeFilter.SHOW_TEXT),nodes=[];while(w.nextNode())nodes.push(w.currentNode);
+  const re=/\uE000(\w+)\uE001|\uE002(\w+)\uE001/g;let open=[],blk=null;
+  for(const n of nodes){let b=n.parentElement;while(b&&b.parentElement!==doc)b=b.parentElement;if(b!==blk){blk=b;open=[]}
+    const s=n.data;if(!/[\uE000\uE002]/.test(s)&&!(open.length&&s.trim()))continue;
+    const frag=document.createDocumentFragment();let i=0,m;re.lastIndex=0;
+    const emit=t=>{if(!t)return;let x=document.createTextNode(t);if(open.length){const k=document.createElement("mark");k.className="cm";k.dataset.id=open[open.length-1];k.append(x);x=k}frag.append(x)};
+    while((m=re.exec(s))){emit(s.slice(i,m.index));i=re.lastIndex;if(m[1])open.push(m[1]);else{const k=open.lastIndexOf(m[2]);if(k>=0)open.splice(k,1)}}
+    emit(s.slice(i));n.replaceWith(frag)}
+  doc.querySelectorAll("mark.cm").forEach(k=>{k.onclick=e=>{const c=doc.querySelector(`.note[data-id="${k.dataset.id}"]`);if(c){e.stopPropagation();flash(c)}}})}
+const topOf=n=>{let e=n&&(n.nodeType===1?n:n.parentElement);while(e&&e.parentElement!==doc)e=e.parentElement;return e&&e.dataset.line&&!e.classList.contains("note")?e:null};
+const norm=s=>(s||"").replace(/[`*_#>\[\]()|-]/g,"").replace(/\s+/g," ").trim().toLowerCase();
+function anchorFor(n){
+  if(n.file){if(!n.blk){const k=doc.querySelector(`mark.cm[data-id="${n.id}"]`);return k&&topOf(k)}return blocks().filter(e=>+e.dataset.line<n.line).pop()}
+  const bs=blocks(),q=norm(n.quote).slice(0,60),txt=e=>norm(e.textContent);
+  return bs.find(e=>+e.dataset.line===n.line&&(!q||txt(e).includes(q)))||(q&&bs.find(e=>txt(e).includes(q)))||bs.find(e=>+e.dataset.line===n.line)}
+function placeNotes(){
+  doc.querySelectorAll(".note").forEach(e=>e.remove());doc.querySelectorAll(".noted").forEach(e=>e.classList.remove("noted"));
+  heads.forEach(h=>h._a.querySelector(".dot")?.remove());
+  const orph=document.getElementById("orph");orph.innerHTML="";
+  const open=[...fileNotes,...notes.filter(n=>!n.resolved)];
+  for(const n of open){
+    if(n.file&&!n.blk)n.quote=[...doc.querySelectorAll(`mark.cm[data-id="${n.id}"]`)].map(k=>k.textContent).join("")||n.quote;const c=document.createElement("div");c.className="note"+(n.author==="claude"?" claude":"");c.dataset.id=n.id;
+    c.innerHTML=`<div class="h"><b>${esc(n.author)}</b><span>line ${n.line}</span><button class="x" title="resolve">✓ resolve</button></div>${n.quote?`<div class="q">${esc(n.quote)}</div>`:""}<div class="t">${esc(n.text)}</div>`;
+    c.querySelector(".x").onclick=()=>api("/notes/resolve",{ids:[n.id]});
+    if(n.file){const ks=()=>doc.querySelectorAll(`mark.cm[data-id="${n.id}"]`);c.onmouseenter=()=>ks().forEach(k=>k.classList.add("on"));c.onmouseleave=()=>ks().forEach(k=>k.classList.remove("on"))}
+    const a=anchorFor(n);if(a){let at=a;while(at.nextElementSibling?.classList.contains("note"))at=at.nextElementSibling;at.after(c);a.classList.add("noted");
+      const h=[...heads].reverse().find(h=>h.compareDocumentPosition(a)&Node.DOCUMENT_POSITION_FOLLOWING||h===a);if(h&&!h._a.querySelector(".dot"))h._a.insertAdjacentHTML("beforeend",'<span class="dot">●</span>')}
+    else orph.append(c)}
+  const nc=document.getElementById("nc");nc.style.display=open.length?"block":"none";nc.textContent=open.length+" open note"+(open.length>1?"s":"")+" · n to jump";
+}
+async function api(p,body){const id=active,r=await post(p,{...body,id});if(r.status===409)return toast("file changed on disk, try again");if(r.ok){const ns=await r.json();V(id).notes=ns;if(id===active){notes=ns;placeNotes()}toast(p.includes("resolve")?"resolved":"note saved");kick()}}
+let hoverEl=null;
+doc.addEventListener("mouseover",e=>{if(!live())return;let el=e.target;while(el&&el.parentElement!==doc)el=el.parentElement;if(!el||!el.dataset.line||el.classList.contains("hide"))return;hoverEl=el;plus.style.display="block";plus.style.top=(el.offsetTop+doc.offsetTop+2)+"px";plus.style.left=(doc.getBoundingClientRect().left+scrollX-34)+"px"});
+plus.style.position="absolute";
+plus.onmousedown=e=>e.preventDefault();
+plus.onclick=()=>{if(hoverEl)openForm(hoverEl)};
+// the selection as a note anchor: its text, which occurrence of that text in its block, and the block lines
+function selInfo(){const s=getSelection();if(!s.rangeCount||s.isCollapsed)return null;const r=s.getRangeAt(0);
+  const a=topOf(r.startContainer),b=topOf(r.endContainer),text=s.toString().trim();if(!a||!b||!text||a.classList.contains("hide"))return null;
+  const pre=document.createRange();pre.setStart(a,0);pre.setEnd(r.startContainer,r.startOffset);const lim=pre.toString().length,full=a.textContent;
+  let occ=0,i=-1;while((i=full.indexOf(text,i+1))>=0&&i<lim)occ++;
+  return {sel:text,occ,line:+a.dataset.line,end:+b.dataset.end,el:b,inline:a===b,rect:r.getBoundingClientRect()}}
+const cbtn=document.getElementById("cbtn");let cinfo=null;
+cbtn.onmousedown=e=>e.preventDefault();
+cbtn.onclick=()=>{if(cinfo)openForm(cinfo.el,cinfo);cbtn.style.display="none"};
+document.addEventListener("mouseup",e=>{if(e.target===cbtn)return;setTimeout(()=>{
+  cinfo=live()&&!formOpen?.contains(e.target)?selInfo():null;if(!cinfo){cbtn.style.display="none";return}
+  cbtn.style.display="block";cbtn.style.top=(cinfo.rect.bottom+scrollY+6)+"px";cbtn.style.left=Math.max(8,Math.min(cinfo.rect.right+scrollX-60,innerWidth-130))+"px"})});
+document.addEventListener("selectionchange",()=>{if(getSelection().isCollapsed)cbtn.style.display="none"});
+function openForm(el,info){formOpen?.remove();info=info||selInfo();if(info)el=info.el;const sel=info?.sel||"";cbtn.style.display="none";
+  const f=document.createElement("div");f.className="nform";
+  f.innerHTML=`${sel?`<div class="note" style="margin:0 0 6px;border:0;padding:0"><div class="q">${esc(sel)}</div></div>`:""}<textarea placeholder="Comment for Claude (saved in the file)…"></textarea><div class="r"><span>⌘↵ save · esc cancel</span><button>cancel</button><button class="p">save</button></div>`;
+  let at=el;while(at.nextElementSibling?.classList.contains("note"))at=at.nextElementSibling;at.after(f);formOpen=f;
+  const ta=f.querySelector("textarea");ta.focus();
+  const close=()=>{f.remove();formOpen=null};
+  const save=()=>{const t=ta.value.trim();if(!t)return close();close();
+    api("/notes",{line:info?info.line:+el.dataset.line,end:+el.dataset.end,text:t,sel,inline:!!info?.inline,occ:info?.occ||0,m:V(active).m})};
+  f.querySelector("button").onclick=close;f.querySelector(".p").onclick=save;
+  ta.onkeydown=e=>{if(e.key==="Escape")close();if(e.key==="Enter"&&(e.metaKey||e.ctrlKey))save()}}
+// ----- outline / nav -----
+function sectionOf(h){const lv=+h.tagName[1],out=[];let n=h.nextElementSibling;while(n&&!(/^H[1-6]$/.test(n.tagName)&&+n.tagName[1]<=lv)){out.push(n);n=n.nextElementSibling}return out}
+function toggle(h,force){const c=force??!h.classList.contains("closed");h.classList.toggle("closed",c);c?closed.add(h.id):closed.delete(h.id);
+  sectionOf(h).forEach(n=>n.classList.toggle("hide",c));
+  if(!c)sectionOf(h).forEach(n=>{if(n.classList.contains("closed"))sectionOf(n).forEach(x=>x.classList.add("hide"))})}
+function openTo(el){heads.forEach(p=>{if(p.classList.contains("closed")&&sectionOf(p).includes(el))toggle(p,false)})}
+function spy(){
+  const bar=document.getElementById("bar"),max=document.body.scrollHeight-innerHeight;bar.style.width=(max>0?scrollY/max*100:0)+"%";
+  let cur=null;for(const h of heads){if(!h.offsetParent)continue;if(h.getBoundingClientRect().top<140)cur=h;else break}
+  heads.forEach(h=>h._a.classList.toggle("on",h===cur));
+  if(cur){const a=cur._a,r=a.getBoundingClientRect(),s=document.getElementById("side");if(r.top<40||r.bottom>innerHeight)s.scrollTop+=r.top-innerHeight/3}
+}
+addEventListener("scroll",()=>requestAnimationFrame(spy),{passive:true});
+function flash(t){t.scrollIntoView({block:t.classList.contains("note")?"center":"start"});t.classList.remove("flash");void t.offsetWidth;t.classList.add("flash")}
+function jump(list,d){let i=list.findIndex(h=>h.getBoundingClientRect().top>60);if(i<0)i=list.length;const t=d>0?list[i]:list[Math.max(0,i-2)];t&&flash(t)}
+document.getElementById("nc").onclick=()=>nextNote();
+function nextNote(){const ns=[...document.querySelectorAll(".note[data-id]")];ns.forEach(openTo);const i=ns.findIndex(n=>n.getBoundingClientRect().top>innerHeight/2+5);const t=ns[i<0?0:i];t&&flash(t)}
+function cycle(d){const i=tabs.findIndex(t=>t.id===active);if(tabs.length)switchTo(tabs[(i+d+tabs.length)%tabs.length].id)}
+addEventListener("keydown",e=>{if(e.metaKey||e.ctrlKey||e.altKey||/INPUT|TEXTAREA/.test(e.target.tagName))return;
+  const k=e.key;if(k==="t"){document.body.classList.toggle(innerWidth<900?"toc":"notoc")}
+  else if(k==="j")jump(heads.filter(h=>h.offsetParent&&+h.tagName[1]<=3),1);else if(k==="k")jump(heads.filter(h=>h.offsetParent&&+h.tagName[1]<=3),-1);
+  else if(k==="n")nextNote();
+  else if(k==="c"){const i=live()&&selInfo();if(i){e.preventDefault();openForm(i.el,i)}}
+  else if(k==="[")heads.filter(h=>h.tagName==="H2").forEach(h=>toggle(h,true));
+  else if(k==="]")heads.filter(h=>/H[234]/.test(h.tagName)).forEach(h=>toggle(h,false));
+  else if(/^[1-9]$/.test(k)){const t=k==="9"?tabs[tabs.length-1]:tabs[+k-1];t&&switchTo(t.id)}
+  else if(k==="h")cycle(-1);else if(k==="l")cycle(1);
+  else if(k==="w"){active&&closeTab(active)}
+  else if(k==="o"){e.preventDefault();openPrompt()}
+  else if(k==="d"){const on=!root.classList.contains("dark");setDark(on);try{localStorage.mdvDark=on?"1":"0"}catch(e){}}});
+// ----- polling: one request returns tab-list changes (when sv differs) and the active doc (when v differs) -----
+let pollT=null,inflight=false,again=false;
+function kick(){clearTimeout(pollT);if(inflight){again=true;return}poll()}
+async function poll(){
+  inflight=true;
+  try{const q=new URLSearchParams({sv});if(active){q.set("id",active);if(ver)q.set("v",ver)}
+    const r=await fetch("/poll?"+q);if(r.status===200)await apply(await r.json())}catch(e){}
+  inflight=false;
+  if(again){again=false;return poll()}
+  pollT=setTimeout(poll,400);
+}
+async function apply(j){
+  if(j.tabs){
+    sv=j.sv;tabs=j.tabs;const has=id=>id&&tabs.some(t=>t.id===id),first=fseq===null,fresh=!first&&j.focus.seq!==fseq;fseq=j.focus.seq;
+    let want=null;
+    if(first)want=has(saved)?saved:has(j.focus.id)?j.focus.id:tabs[0]?.id;
+    else if(fresh&&has(j.focus.id))want=j.focus.id;
+    else if(!has(active))want=tabs[0]?.id;
+    if(want&&want!==active){switchTo(want);return}
+    if(!tabs.length){active=null;renderTabs();return showEmpty(emptyMsg)}
+    renderTabs();
+  }
+  const d=j.doc;if(!d||d.id!==active)return;
+  const v=V(active),changed=v.md!==null;
+  if(d.missing){v.v=ver=d.v;v.md=null;return showEmpty("File not found:<br><code>"+esc(active)+"</code>")}
+  if(formOpen&&changed&&d.md!==v.md){notes=v.notes=d.notes;return placeNotes()}  // don't yank the page while typing; picked up after
+  v.v=ver=d.v;v.m=d.m;notes=v.notes=d.notes||[];
+  if(d.md!==v.md){v.md=d.md;await render(d.md,changed?scrollY:(v.y||undefined));if(changed)toast("reloaded")}else placeNotes();
+  renderTabs();
+}
+poll();
+</script></body></html>"""
+
+
+# ---------- server ----------
+
+def tabs_file(port):
+    return os.path.join(CACHE, f"tabs-{port}.json")
+
+
+def mtime(p):
+    try:
+        return os.stat(p).st_mtime_ns
+    except OSError:
+        return None
+
+
+class Hub:
+    """The open tabs. Tab ids are absolute paths, or a virtual name for stdin text."""
+
+    def __init__(self, port, persist):
+        self.port, self.persist, self.lock = port, persist, threading.Lock()
+        self.tabs, self.text, self.focus = [], {}, {"id": None, "seq": 0}
+        if persist:
+            try:
+                with open(tabs_file(port)) as f:
+                    self.tabs = [p for p in json.load(f) if os.path.isfile(p)]
+            except (OSError, ValueError):
+                pass
+
+    def save(self):
+        if not self.persist:
+            return
+        os.makedirs(CACHE, exist_ok=True)
+        p = tabs_file(self.port)
+        with open(p + ".tmp", "w") as f:
+            json.dump(self.tabs, f, indent=1)
+        os.replace(p + ".tmp", p)
+
+    def open(self, p, focus=True):
+        with self.lock:
+            if p not in self.tabs:
+                self.tabs.append(p)
+                self.save()
+            if focus:
+                self.focus = {"id": p, "seq": self.focus["seq"] + 1}
+
+    def close(self, p):
+        with self.lock:
+            if p in self.tabs:
+                self.tabs.remove(p)
+                self.save()
+
+    def version(self, p):
+        if p in self.text:
+            return "0"
+        m = mtime(p)
+        return "missing" if m is None else f"{m}.{mtime(notes_path(p)) or 0}"
+
+    def snapshot(self):
+        with self.lock:
+            tabs, focus = list(self.tabs), dict(self.focus)
+        sv = hashlib.sha1(json.dumps([tabs, focus, [self.version(p) for p in tabs]]).encode()).hexdigest()[:12]
+        return sv, tabs, focus
+
+    def tab_info(self, tabs):
+        out = []
+        for p in tabs:
+            if p in self.text:
+                out.append({"id": p, "name": p, "dir": "", "live": False, "m": "0", "missing": False, "notes": 0})
+                continue
+            m = mtime(p)
+            out.append({"id": p, "name": os.path.basename(p), "dir": os.path.basename(os.path.dirname(p)),
+                        "live": True, "m": str(m), "missing": m is None,
+                        "notes": sum(1 for n in all_notes(p) if not n.get("resolved"))})
+        return out
+
+    def doc(self, p):
+        v = self.version(p)
+        if p in self.text:
+            return {"id": p, "v": v, "m": "0", "md": self.text[p], "notes": []}
+        if v == "missing":
+            return {"id": p, "v": v, "missing": True}
+        try:
+            md = read(p)
+        except OSError:
+            return {"id": p, "v": "missing", "missing": True}
+        return {"id": p, "v": v, "m": str(mtime(p)), "md": md, "notes": load_notes(p)}
+
+
+def serve(files, port, open_browser, text=None, persist=True):
+    hub = Hub(port, persist=persist and text is None)
+    if text is not None:
+        hub.text["stdin"] = text
+        hub.tabs = ["stdin"]
+    for f in files:
+        hub.open(f)
+    page = PAGE.encode()
+    last_poll = [0.0]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def send(self, code, body=b"", ctype="text/html; charset=utf-8"):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def jsend(self, obj, code=200):
+            self.send(code, json.dumps(obj).encode(), "application/json")
+
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            if u.path == "/":
+                return self.send(200, page)
+            if u.path == "/info":
+                _, tabs, focus = hub.snapshot()
+                return self.jsend({"tabs": tabs, "focus": focus["id"], "idle": time.time() - last_poll[0], "pid": os.getpid()})
+            if u.path == "/poll":
+                last_poll[0] = time.time()
+                q = dict(urllib.parse.parse_qsl(u.query))
+                sv, tabs, focus = hub.snapshot()
+                out = {}
+                if q.get("sv") != sv:
+                    out.update(sv=sv, tabs=hub.tab_info(tabs), focus=focus)
+                pid = q.get("id")
+                if pid in tabs and hub.version(pid) != q.get("v"):
+                    out["doc"] = hub.doc(pid)
+                return self.jsend(out) if out else self.send(304)
+            self.send(404)
+
+        def open_dir(self, d):
+            found = [os.path.abspath(f) for f in md_files(d, True, hidden=True)]
+            if not found:
+                return self.jsend({"empty": True})
+            for f in found[1:]:
+                hub.open(f, focus=False)
+            hub.open(found[0], focus=True)
+            return self.jsend({"id": found[0], "count": len(found)})
+
+        def do_POST(self):
+            here = srv.server_address[1]
+            if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{here}", f"http://localhost:{here}"):
+                return self.send(403)
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            except ValueError:
+                return self.send(400)
+            if self.path == "/open":
+                p = os.path.expanduser(str(body.get("path", "")))
+                base = body.get("base")
+                if not os.path.isabs(p) and base and os.path.isabs(base):
+                    p = os.path.join(os.path.dirname(base), p)
+                p = os.path.abspath(p)
+                if os.path.isdir(p):
+                    return self.open_dir(p)
+                if not os.path.isfile(p):
+                    return self.jsend({"error": f"no such file: {p}"}, 404)
+                hub.open(p, focus=body.get("focus", True))
+                return self.jsend({"id": p})
+            if self.path == "/pick":
+                if sys.platform != "darwin":
+                    return self.jsend({"error": "file picker needs macOS; use o to type a path"}, 501)
+                import subprocess
+                what = ('choose folder with prompt "Open folder in mdv"' if body.get("folder") else
+                        'choose file with prompt "Open in mdv" of type {"md","markdown","mdown","txt","public.plain-text"}')
+                scr = f'tell application "Finder"\nactivate\ntry\nPOSIX path of ({what})\non error\n""\nend try\nend tell'
+                try:
+                    out = subprocess.run(["osascript", "-e", scr], capture_output=True, text=True, timeout=600).stdout.strip()
+                except Exception as e:
+                    return self.jsend({"error": str(e)}, 500)
+                if not out:
+                    return self.jsend({"cancelled": True})
+                if os.path.isdir(out):
+                    return self.open_dir(out.rstrip("/") or "/")
+                hub.open(out, focus=True)
+                return self.jsend({"id": os.path.abspath(out)})
+            if self.path == "/close":
+                hub.close(str(body.get("id")))
+                return self.jsend({"ok": True})
+            md = str(body.get("id"))
+            if md not in hub.tabs or md in hub.text:
+                return self.send(404)
+            if self.path == "/notes":
+                r = insert_note(md, int(body["line"]), int(body.get("end") or body["line"]), str(body["text"]),
+                                str(body.get("sel") or ""), "user", int(body.get("occ") or 0), body.get("m"),
+                                inline=bool(body.get("inline", True)))
+                if r is None:
+                    return self.jsend({"error": "file changed on disk; try again"}, 409)
+            elif self.path == "/notes/resolve":
+                resolve_any(md, [str(i) for i in body.get("ids", [])])
+            else:
+                return self.send(404)
+            self.jsend(load_notes(md))
+
+    class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    try:
+        srv = S(("127.0.0.1", port), H)
+    except OSError as e:
+        sys.exit(f"mdv: can't listen on 127.0.0.1:{port}: {e}")
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    print(f"mdv: {len(hub.tabs)} tab(s) → {url}  (ctrl-c to quit)", flush=True)
+    if open_browser:
+        threading.Timer(0.1, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+# ---------- talking to a running server ----------
+
+def remote(port, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"content-type": "application/json"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=1) as r:
+            return json.load(r)
+    except Exception:
+        return None
+
+
+def md_files(d, recursive=False, hidden=False):
+    out = []
+    if recursive:
+        for r, ds, fs in os.walk(d):
+            ds[:] = sorted(x for x in ds if (hidden or not x.startswith(".")) and x not in (".git", "node_modules"))
+            out += [os.path.join(r, f) for f in sorted(fs) if f.lower().endswith((".md", ".markdown"))]
+    else:
+        out = [os.path.join(d, f) for f in sorted(os.listdir(d))
+               if f.lower().endswith((".md", ".markdown")) and os.path.isfile(os.path.join(d, f))]
+    return out
+
+
+def parse(argv):
+    port = default_port()
+    if "--port" in argv:
+        i = argv.index("--port")
+        port = int(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
+    flags = {a for a in argv if a.startswith("--")}
+    return port, [a for a in argv if not a.startswith("-")], flags
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__); return
+    if argv[:1] == ["notes"]:
+        return notes_cli(argv[1:])
+    if argv[:1] in (["tabs"], ["close"]):
+        port, files, _ = parse(argv[1:])
+        if remote(port, "/info") is None:
+            sys.exit(f"mdv: no server on port {port}")
+        if argv[0] == "close":
+            for f in files:
+                remote(port, "/close", {"id": os.path.abspath(f)})
+            print(f"closed {len(files)} tab(s)")
+        info = remote(port, "/info")
+        print("\n".join(info["tabs"]) or "no tabs open")
+        return
+
+    port, files, flags = parse(argv)
+    dirs = [f for f in files if os.path.isdir(f)]
+    if dirs:  # a folder: its own throwaway server on a free port, so running servers stay untouched
+        found = []
+        for d in dirs:
+            found += md_files(d, "--recursive" in flags or "-r" in argv)
+        found += [f for f in files if not os.path.isdir(f)]
+        if not found:
+            sys.exit("mdv: no markdown files in " + ", ".join(dirs))
+        return serve([os.path.abspath(f) for f in found], 0, "--no-open" not in flags, persist=False)
+    for f in files:
+        if not os.path.isfile(f):
+            sys.exit(f"mdv: no such file: {f}")
+    files = [os.path.abspath(f) for f in files]
+    open_browser = "--no-open" not in flags
+    if not files:
+        if "--serve" in flags:  # just the remembered tabs
+            return serve([], port, open_browser)
+        if sys.stdin.isatty():
+            print(__doc__); sys.exit(1)
+        return serve([], 0, open_browser, text=sys.stdin.read())
+    if "--serve" not in flags:
+        info = remote(port, "/info")
+        if info is not None:  # already running: add tabs to it
+            for f in files:
+                remote(port, "/open", {"path": f})
+            url = f"http://127.0.0.1:{port}/"
+            print(f"mdv: opened {len(files)} tab(s) → {url}")
+            if open_browser and info["idle"] > 3:
+                webbrowser.open(url)
+            return
+    serve(files, port, open_browser)
+
+
+if __name__ == "__main__":
+    main()

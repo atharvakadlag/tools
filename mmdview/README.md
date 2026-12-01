@@ -15,10 +15,15 @@ Viewer: file list (newest first, markdown blocks listed by heading), pan/zoom (d
 source pane with the failing line highlighted, light/dark, SVG/PNG export, and "Follow" mode that jumps to
 whichever diagram changed last. Press `?` for shortcuts. Mermaid is bundled in the binary, so it works offline.
 
+Tooltips: add `%% tip <node id or "label">: text` (or `%% warn ...`) lines to a diagram. Mermaid ignores them; the
+viewer marks those elements with a small dot, shows a large card on hover, and pins it on
+click (`i` toggles). Works in flowchart, state, class, ER and sequence diagrams, and on edge labels.
+
 API (localhost only):
 
 ```
-GET  /api/status?path=<file>&wait=<s>   render result for the file's current contents (waits for an open page)
+GET  /api/status?path=<file>&wait=<s>   render result for the file's current contents (waits for an open page);
+                                        also `tips` and `unmatched_tips` for diagrams with tooltips
 POST /api/open?path=<file>              switch open pages to <file>
 ```
 

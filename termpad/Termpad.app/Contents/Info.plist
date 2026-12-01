@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.termpad</string>
+<key>CFBundleName</key><string>Termpad</string>
+<key>CFBundleExecutable</key><string>termpad</string>
+<key>LSUIElement</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>Termpad controls iTerm2 tabs.</string>
+</dict></plist>

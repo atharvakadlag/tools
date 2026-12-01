@@ -13,6 +13,16 @@
       "name": "mmdview",
       "source": "./mmdview/plugin",
       "description": "Live-reloading Mermaid diagram viewer that Claude can draw into and check for render errors."
+    },
+    {
+      "name": "mdv",
+      "source": "./mdv/plugin",
+      "description": "Fast live-reloading markdown reader with review notes Claude can read and resolve."
+    },
+    {
+      "name": "desktop-todo",
+      "source": "./desktop-todo/plugin",
+      "description": "Desktop to-do card (Übersicht) that Claude keeps updated, plus a details file per to-do that Claude writes and reads back."
     }
   ]
 }

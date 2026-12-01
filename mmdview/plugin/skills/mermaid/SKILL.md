@@ -37,6 +37,29 @@ mmd.sh stop [dir]    # stop that server
 
 Each served directory gets its own stable port, so URLs stay the same across restarts. Server log: `$TMPDIR/mmdview-<port>.log`. If `mmdview` isn't on PATH, the script downloads the release binary into `~/.cache/mmdview/` on first use (macOS and Linux, arm64/amd64).
 
+## Tooltips
+
+Add hover tooltips to explain parts of a diagram without cluttering it. They are `%%` comments in the diagram source, so Mermaid ignores them and the diagram stays valid in any other renderer:
+
+```
+flowchart LR
+  %% tip apiGw: Validates the JWT and **rate-limits** at `100 rps`
+  %% tip apiGw: A repeated target adds another line
+  %% warn "Postgres": Single instance, no failover yet
+  %% tip "200 OK": Tips can sit on edge labels too
+  A[Client] --> apiGw[API Gateway]
+  apiGw -->|"200 OK"| DB[(Postgres)]
+```
+
+- `%% tip <target>: text` is a blue info tooltip; `%% warn <target>: text` is an amber warning (risks, gotchas, known problems).
+- Mermaid's native `click A href "#" "tooltip text"` lines also work as tips (the link itself is disabled in the viewer), but prefer `%% tip`: it works in every diagram type and supports `warn`.
+- `<target>` is a node / participant / class / entity / subgraph id (`apiGw`), or the visible label text. Put the label in quotes if it has spaces (`"API Gateway"`, `"200 OK"`).
+- Text supports `**bold**` and `` `code` ``. One line per comment; repeat the target to add lines. Keep each tip to a sentence or two: say what the element does or why it is there, not what its label already says.
+- In the viewer, annotated elements get a small dot at their top-right corner (blue for tips, amber for warnings). Hovering the element shows a large card; clicking pins it (Esc closes). `i` or the **Tips** button turns them off.
+- A target that matches nothing shows no tooltip. `mmd.sh show` / `check` then report it as `unmatched_tips` on that diagram, so fix the target and check again before saying the tooltips are in. `tips` is the number of tips the diagram has.
+- Works for flowchart, state, class, ER and sequence diagrams. Diagram types without per-element ids (gantt, pie, timeline, mindmap) only match by label text, if at all.
+- Tooltips are not part of SVG/PNG exports.
+
 ## Writing diagrams that render
 
 - The first line is the diagram type: `flowchart LR`, `sequenceDiagram`, `stateDiagram-v2`, `erDiagram`, `classDiagram`, `gantt`, `timeline`, `mindmap`, `gitGraph`, `journey`, `pie`, `quadrantChart`, `xychart-beta`, `block-beta`, `architecture-beta`.
