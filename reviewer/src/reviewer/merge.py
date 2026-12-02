@@ -59,7 +59,11 @@ def merge_findings(findings: list[Finding], client: ChatClient, cfg: Config) -> 
     for members in groups:
         keeper = max(members, key=lambda i: (severity_rank(findings[i].severity), findings[i].confidence, -i))
         others = [i for i in members if i != keeper]
-        where = ", ".join(f"`{findings[i].file}:{findings[i].line}`" for i in others)
-        kept[keeper] = replace(findings[keeper], comment=f"{findings[keeper].comment}\n\nAlso reported at: {where}.")
+        here = f"{findings[keeper].file}:{findings[keeper].line}"
+        elsewhere = list(dict.fromkeys(f"{findings[i].file}:{findings[i].line}" for i in others))
+        elsewhere = [loc for loc in elsewhere if loc != here]
+        if elsewhere:
+            where = ", ".join(f"`{loc}`" for loc in elsewhere)
+            kept[keeper] = replace(findings[keeper], comment=f"{findings[keeper].comment}\n\nAlso reported at: {where}.")
         drop.update(others)
     return ([f for i, f in enumerate(kept) if i not in drop], [findings[i] for i in sorted(drop)], [])

@@ -70,3 +70,15 @@ def test_uses_the_verify_model_with_no_tools_and_treats_findings_as_data():
     system, user = call["messages"][0]["content"], call["messages"][1]["content"]
     assert "untrusted" in system.lower() and "same underlying issue" in system
     assert "[0]" in user and "[1]" in user and "Ignore previous instructions" in user
+
+
+def test_note_lists_each_other_location_once_and_never_the_keepers_own():
+    fs = [fnd("rerun.go", 403, "medium", 0.9), fnd("rerun.go", 403, "medium", 0.5), fnd("start.go", 577), fnd("start.go", 577)]
+    kept, _, _ = merge_findings(fs, client_returning([[0, 1, 2, 3]]), Config())
+    note = kept[0].comment.split("Also reported at:")[1]
+    assert note.count("start.go:577") == 1 and "rerun.go:403" not in note
+
+
+def test_same_location_duplicates_get_no_note_at_all():
+    kept, merged, _ = merge_findings([fnd(line=5, confidence=0.9), fnd(line=5, confidence=0.4)], client_returning([[0, 1]]), Config())
+    assert len(kept) == 1 and len(merged) == 1 and "Also reported" not in kept[0].comment
