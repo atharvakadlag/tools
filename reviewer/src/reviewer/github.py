@@ -128,16 +128,20 @@ def format_comment(f: Finding) -> str:
     return "\n".join(parts)
 
 
+#: Every review body this tool writes starts with this, which is how a rerun recognises its own pending review.
+AUTOMATED_PREFIX = "Automated first-pass review"
+
+
 def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
     if not result.inline and not result.body_only:
         if result.errors:
-            return ("Automated first-pass review ran but is incomplete: "
+            return (f"{AUTOMATED_PREFIX} ran but is incomplete: "
                     f"{len(result.errors)} stage(s) failed, so absence of comments is not a clean result.")
-        lines = ["Automated first-pass review ran: no issues found."]
+        lines = [f"{AUTOMATED_PREFIX} ran: no issues found."]
         if result.rejected:
             lines.append(f"{len(result.rejected)} candidate finding(s) were dropped after verification or below the strictness threshold.")
         return "\n".join(lines)
-    lines = [f"Automated first-pass review: {len(result.inline)} inline comment(s)."]
+    lines = [f"{AUTOMATED_PREFIX}: {len(result.inline)} inline comment(s)."]
     if result.body_only:
         lines += ["", "GitHub could not attach inline comments, so all findings are listed here:" if anchored_failed
                   else "Findings that could not be attached to a changed line:"]
@@ -146,13 +150,22 @@ def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
     return "\n".join(lines)
 
 
-def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace: bool = False) -> str:
+def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace: bool | str = False) -> str:
+    """Create a PENDING review. `replace`: False refuses if you already have one; True deletes it first;
+    "automated" deletes it only if this tool wrote it, and refuses if it is hand-written."""
     base = f"repos/{ref.owner}/{ref.repo}/pulls/{ref.number}/reviews"
     viewer = run_gh(["api", "user", "--jq", ".login"]).strip()
-    listing = run_gh(["api", base, "--paginate", "--jq", '.[] | select(.state=="PENDING") | "\\(.id)\\t\\(.user.login)"'])
-    mine = [line.split("\t")[0] for line in listing.splitlines() if "\t" in line and line.split("\t")[1] == viewer]
+    listing = run_gh(["api", base, "--paginate", "--jq",
+                      '.[] | select(.state=="PENDING") | "\\(.id)\\t\\(.user.login)\\t\\((.body // "") | split("\\n") | (.[0] // ""))"'])
+    rows = [line.split("\t", 2) for line in listing.splitlines() if "\t" in line]
+    mine_rows = [r for r in rows if r[1] == viewer]
+    mine = [r[0] for r in mine_rows]
     if mine and not replace:
         raise PendingReviewExists(f"you already have a pending review on {ref} (review {mine[0]}); use --replace to delete it")
+    if mine and replace == "automated":
+        hand_written = [r[0] for r in mine_rows if not (len(r) > 2 and r[2].startswith(AUTOMATED_PREFIX))]
+        if hand_written:
+            raise PendingReviewExists(f"you have a pending review on {ref} (review {hand_written[0]}) that this tool did not write; leaving it alone")
     for review_id in mine:
         run_gh(["api", "-X", "DELETE", f"{base}/{review_id}"])
     payload = {
@@ -170,3 +183,21 @@ def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace
         payload = {"commit_id": head_sha, "body": _review_body(moved, anchored_failed=True), "comments": []}
         out = run_gh(["api", base, "-X", "POST", "--input", "-"], input=json.dumps(payload))
     return json.loads(out)["html_url"]
+
+
+def list_my_open_prs(include_drafts: bool = False) -> list[tuple[PRRef, str]]:
+    """Your open pull requests in any repo, each with its current head commit. Drafts are skipped by default."""
+    found = json.loads(run_gh(["search", "prs", "--author", "@me", "--state", "open",
+                               "--json", "number,repository,isDraft", "--limit", "200"]))
+    out = []
+    for item in found:
+        if item.get("isDraft") and not include_drafts:
+            continue
+        owner, _, repo = item["repository"]["nameWithOwner"].partition("/")
+        try:
+            sha = run_gh(["pr", "view", str(item["number"]), "-R", f"{owner}/{repo}",
+                          "--json", "headRefOid", "--jq", ".headRefOid"]).strip()
+        except GhError:
+            continue
+        out.append((PRRef(owner, repo, item["number"]), sha))
+    return out

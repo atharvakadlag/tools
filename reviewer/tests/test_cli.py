@@ -93,3 +93,43 @@ def test_cli_json_output_is_parseable(env, capsys):
     cli.main([PR, "--json"])
     data = json.loads(capsys.readouterr().out)
     assert data["inline"][0]["comment"] == "Division by zero" and data["head_sha"] == "head1"
+
+
+@pytest.fixture
+def wenv(monkeypatch, tmp_path):
+    state = {"once": [], "loop": []}
+    monkeypatch.setenv("SARVAM_API_KEY", "k")
+    monkeypatch.setattr(cli, "SarvamClient", lambda *a, **kw: object())
+    monkeypatch.setattr(cli, "watch_once", lambda *a, **kw: state["once"].append((a, kw)) or 0)
+    monkeypatch.setattr(cli, "watch", lambda *a, **kw: state["loop"].append((a, kw)))
+    state["tmp"] = tmp_path
+    return state
+
+
+def test_watch_once_posts_by_default(wenv):
+    assert cli.main(["watch", "--once", "--state", str(wenv["tmp"] / "s.json")]) == 0
+    (_, kw), = wenv["once"]
+    assert kw["post"] is True and kw["include_drafts"] is False and wenv["loop"] == []
+
+
+def test_watch_dry_run_and_drafts_flags(wenv):
+    cli.main(["watch", "--once", "--dry-run", "--include-drafts"])
+    (_, kw), = wenv["once"]
+    assert kw["post"] is False and kw["include_drafts"] is True
+
+
+def test_watch_without_once_loops_with_the_interval(wenv):
+    cli.main(["watch", "--interval", "60"])
+    (_, kw), = wenv["loop"]
+    assert kw["interval"] == 60 and wenv["once"] == []
+
+
+def test_watch_needs_an_api_key(wenv, monkeypatch, capsys):
+    monkeypatch.delenv("SARVAM_API_KEY")
+    assert cli.main(["watch", "--once"]) == 2
+    assert "SARVAM_API_KEY" in capsys.readouterr().err
+
+
+def test_watch_rejects_a_tiny_interval(wenv, capsys):
+    assert cli.main(["watch", "--interval", "5"]) == 2
+    assert "interval" in capsys.readouterr().err

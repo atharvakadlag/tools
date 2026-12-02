@@ -55,9 +55,24 @@ Spike results for which Sarvam models handle tool calling and JSON: `docs/spike-
 - Tools are read-only and sandboxed to the checkout (no `..`, absolute paths, or escaping symlinks); no shell execution of PR code.
 - PR text, diffs and repo files are treated as untrusted input to the model.
 
+## Watch your own PRs
+
+`reviewer watch` polls your open, non-draft PRs (any repo `gh` can see) and reviews each new head commit once, creating a *pending* review that only you can see.
+
+```bash
+SARVAM_API_KEY=... reviewer watch                 # every 5 minutes, until Ctrl-C
+reviewer watch --once                              # one poll, then exit (good for cron/launchd)
+reviewer watch --dry-run                           # review but post nothing
+reviewer watch --include-drafts --interval 600
+```
+
+- It remembers the reviewed head commit in `~/.local/state/reviewer/watch.json` (`--state` to move it), so a restart does not repeat work.
+- On a new push it replaces only a pending review this tool wrote (its body starts "Automated first-pass review"). If you have your own pending review on that PR it leaves it alone and says so in the log.
+- A failure on one PR is logged and retried next poll; it never stops the others. Log lines go to stderr.
+
 ## Not built yet
 
-`reviewer watch` (poll your open PRs) and the GitHub Action wrapper. The core is `reviewer.pipeline.review_pr`.
+The GitHub Action wrapper. The core is `reviewer.pipeline.review_pr`.
 
 ## Develop
 

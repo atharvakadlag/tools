@@ -248,3 +248,47 @@ def test_local_diff_between_merge_base_and_head_keeps_unicode_names(tmp_path):
     git("commit", "-q", "-m", "two", cwd=repo)
     out = github.local_diff(repo, first)
     assert "+++ b/app.py" in out and "+++ b/café.txt" in out
+
+
+def test_replace_automated_deletes_only_the_tools_own_pending_review(monkeypatch):
+    fake = FakeGh(pending="123\tme\tAutomated first-pass review: 2 inline comment(s).\n")
+    monkeypatch.setattr(github, "run_gh", fake)
+    post_pending_review(REF, "h", ReviewResult(inline=[fnd()]), replace="automated")
+    assert any("DELETE" in a and a[-1].endswith("/reviews/123") for a, _ in fake.calls)
+    assert len(fake.posts()) == 1
+
+
+def test_replace_automated_refuses_when_a_hand_written_pending_review_exists(monkeypatch):
+    fake = FakeGh(pending="123\tme\tMy own notes on this PR\n")
+    monkeypatch.setattr(github, "run_gh", fake)
+    with pytest.raises(PendingReviewExists):
+        post_pending_review(REF, "h", ReviewResult(inline=[fnd()]), replace="automated")
+    assert not any("DELETE" in a for a, _ in fake.calls) and fake.posts() == []
+
+
+def test_replace_automated_treats_unknown_body_as_hand_written(monkeypatch):
+    fake = FakeGh(pending="123\tme\n")
+    monkeypatch.setattr(github, "run_gh", fake)
+    with pytest.raises(PendingReviewExists):
+        post_pending_review(REF, "h", ReviewResult(inline=[fnd()]), replace="automated")
+
+
+def test_list_my_open_prs_skips_drafts_and_reads_head_shas(monkeypatch):
+    def fake(args, input=None):
+        if args[:2] == ["search", "prs"]:
+            assert "--author" in args and "@me" in args
+            return json.dumps([
+                {"number": 1, "repository": {"nameWithOwner": "acme/widgets"}, "isDraft": False},
+                {"number": 2, "repository": {"nameWithOwner": "acme/widgets"}, "isDraft": True},
+                {"number": 3, "repository": {"nameWithOwner": "acme/gadgets"}, "isDraft": False},
+            ])
+        if args[:2] == ["pr", "view"]:
+            if args[2] == "3":
+                raise github.GhError("gone")
+            return f"sha{args[2]}\n"
+        raise AssertionError(args)
+
+    monkeypatch.setattr(github, "run_gh", fake)
+    assert github.list_my_open_prs() == [(PRRef("acme", "widgets", 1), "sha1")]
+    got = github.list_my_open_prs(include_drafts=True)
+    assert got == [(PRRef("acme", "widgets", 1), "sha1"), (PRRef("acme", "widgets", 2), "sha2")]

@@ -13,6 +13,7 @@ from .github import GhError, PendingReviewExists, parse_pr_ref, post_pending_rev
 from .llm import SarvamClient
 from .models import Finding, ReviewResult
 from .pipeline import review_pr
+from .watch import DEFAULT_STATE_PATH, watch, watch_once
 
 
 def _line(f: Finding) -> str:
@@ -38,7 +39,54 @@ def format_report(result: ReviewResult, ref: str) -> str:
     return "\n".join(out)
 
 
+def _clients(cfg, key: str):
+    client = SarvamClient(key, cfg.review.base_url, cfg.review.header, max_tokens=cfg.review.max_tokens)
+    same = (cfg.verify.base_url, cfg.verify.header, cfg.verify.max_tokens) == (cfg.review.base_url, cfg.review.header, cfg.review.max_tokens)
+    verify_client = client if same else SarvamClient(key, cfg.verify.base_url, cfg.verify.header, max_tokens=cfg.verify.max_tokens)
+    return client, verify_client
+
+
+MIN_INTERVAL = 30
+
+
+def watch_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="reviewer watch", description="Review your own open PRs whenever a new commit lands.")
+    parser.add_argument("--interval", type=int, default=300, help=f"seconds between polls (default 300, min {MIN_INTERVAL})")
+    parser.add_argument("--once", action="store_true", help="poll once and exit")
+    parser.add_argument("--dry-run", action="store_true", help="review but do not post")
+    parser.add_argument("--include-drafts", action="store_true", help="also review draft PRs")
+    parser.add_argument("--state", help=f"state file (default {DEFAULT_STATE_PATH})")
+    parser.add_argument("--config", help="path to config.toml")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    if args.interval < MIN_INTERVAL:
+        print(f"error: --interval must be at least {MIN_INTERVAL} seconds", file=sys.stderr)
+        return 2
+    key = os.environ.get("SARVAM_API_KEY")
+    if not key:
+        print("error: set SARVAM_API_KEY in the environment", file=sys.stderr)
+        return 2
+    try:
+        cfg = load_config(Path(args.config) if args.config else None)
+    except (ValueError, OSError) as exc:
+        print(f"error: bad config: {exc}", file=sys.stderr)
+        return 2
+    client, verify_client = _clients(cfg, key)
+    state_path = Path(args.state) if args.state else DEFAULT_STATE_PATH
+    kw = {"post": not args.dry_run, "include_drafts": args.include_drafts}
+    if args.once:
+        watch_once(cfg, client, verify_client, state_path, **kw)
+    else:
+        watch(cfg, client, verify_client, state_path, interval=args.interval, **kw)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "watch":
+        return watch_main(argv[1:])
     parser = argparse.ArgumentParser(prog="reviewer", description="Review a GitHub PR with Sarvam models.")
     parser.add_argument("pr", help="PR URL, owner/repo#N, or N together with --repo")
     parser.add_argument("--repo", help="owner/repo, for a bare PR number")
@@ -69,9 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"error: bad config: {exc}", file=sys.stderr)
         return 2
-    client = SarvamClient(key, cfg.review.base_url, cfg.review.header, max_tokens=cfg.review.max_tokens)
-    same = (cfg.verify.base_url, cfg.verify.header, cfg.verify.max_tokens) == (cfg.review.base_url, cfg.review.header, cfg.review.max_tokens)
-    verify_client = client if same else SarvamClient(key, cfg.verify.base_url, cfg.verify.header, max_tokens=cfg.verify.max_tokens)
+    client, verify_client = _clients(cfg, key)
 
     try:
         result = review_pr(ref, cfg, client, verify_client)
