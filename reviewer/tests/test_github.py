@@ -273,18 +273,25 @@ def test_replace_automated_treats_unknown_body_as_hand_written(monkeypatch):
         post_pending_review(REF, "h", ReviewResult(inline=[fnd()]), replace="automated")
 
 
-def test_viewer_login_and_commented_prs(monkeypatch):
+def test_viewer_login_and_recent_prs_from_the_issues_feed(monkeypatch):
+    seen = {}
+
     def fake(args, input=None):
         if args[:2] == ["api", "user"]:
             return "me\n"
-        if args[:2] == ["search", "prs"]:
-            assert "--commenter" in args and "@me" in args and "--state" in args
-            return json.dumps([{"number": 5, "repository": {"nameWithOwner": "acme/widgets"}, "updatedAt": "2026-12-02T10:00:00Z"}])
+        if args[0] == "api" and args[1].startswith("/issues?"):
+            seen["args"] = args
+            return "\n".join([json.dumps({"repo": "acme/widgets", "number": 5, "updated_at": "2026-12-02T10:00:00Z"}),
+                              json.dumps({"repo": "acme/gadgets", "number": 6, "updated_at": "2026-12-02T10:01:00Z"})]) + "\n"
         raise AssertionError(args)
 
     monkeypatch.setattr(github, "run_gh", fake)
     assert github.viewer_login() == "me"
-    assert github.list_prs_commented_by_me() == [(PRRef("acme", "widgets", 5), "2026-12-02T10:00:00Z")]
+    assert github.list_recent_prs("2026-12-02T09:00:00Z") == [
+        (PRRef("acme", "widgets", 5), "2026-12-02T10:00:00Z"), (PRRef("acme", "gadgets", 6), "2026-12-02T10:01:00Z")]
+    url = seen["args"][1]
+    assert "since=2026-12-02T09:00:00Z" in url and "filter=all" in url and "state=open" in url and "--paginate" in seen["args"]
+    assert "select(.pull_request)" in seen["args"][-1]  # issues are not PRs
 
 
 def test_list_pr_comments_parses_json_lines(monkeypatch):

@@ -191,14 +191,19 @@ def viewer_login() -> str:
     return run_gh(["api", "user", "--jq", ".login"]).strip()
 
 
-def list_prs_commented_by_me() -> list[tuple[PRRef, str]]:
-    """Open PRs you have commented on, in any repo, each with its updatedAt (changes on any new activity)."""
-    found = json.loads(run_gh(["search", "prs", "--commenter", "@me", "--state", "open",
-                               "--json", "number,repository,updatedAt", "--limit", "200"]))
+def list_recent_prs(since: str) -> list[tuple[PRRef, str]]:
+    """Open PRs you are involved in (author, assignee, mentioned, or subscribed, which commenting does) that had
+    activity since `since` (UTC, like 2026-12-02T10:00:00Z), each with its updated_at. Reads the issues feed, which
+    unlike search is not delayed by indexing."""
+    raw = run_gh(["api", f"/issues?filter=all&state=open&since={since}&per_page=100", "--paginate", "--jq",
+                  ".[] | select(.pull_request) | {repo: .repository.full_name, number: .number, updated_at: .updated_at}"])
     out = []
-    for item in found:
-        owner, _, repo = item["repository"]["nameWithOwner"].partition("/")
-        out.append((PRRef(owner, repo, item["number"]), item.get("updatedAt") or ""))
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        owner, _, repo = item["repo"].partition("/")
+        out.append((PRRef(owner, repo, item["number"]), item.get("updated_at") or ""))
     return out
 
 

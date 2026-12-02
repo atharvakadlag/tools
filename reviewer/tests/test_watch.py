@@ -28,7 +28,8 @@ def env(monkeypatch, tmp_path):
     st = {"prs": [(A, "u1")], "comments": {A: [], B: []}, "fetches": [], "reviewed": [], "posted": [],
           "post_error": None, "review_error": None, "logs": [], "list_error": None, "path": tmp_path / "state.json"}
 
-    def list_prs():
+    def list_prs(since):
+        st.setdefault("since_args", []).append(since)
         if st["list_error"]:
             raise st["list_error"]
         return list(st["prs"])
@@ -51,8 +52,9 @@ def env(monkeypatch, tmp_path):
         st.setdefault("labels", []).append(label)
         return "https://github.com/x/y/pull/1#pullrequestreview-1"
 
+    st["notes"] = []
     monkeypatch.setattr(watch, "viewer_login", lambda: "me")
-    monkeypatch.setattr(watch, "list_prs_commented_by_me", list_prs)
+    monkeypatch.setattr(watch, "list_recent_prs", list_prs)
     monkeypatch.setattr(watch, "list_pr_comments", list_comments)
     monkeypatch.setattr(watch, "review_pr", fake_review)
     monkeypatch.setattr(watch, "post_pending_review", fake_post)
@@ -70,6 +72,7 @@ def modes(trigger=TRIGGER):
 
 def once(env, now=T0, trigger=TRIGGER, **kw):
     kw.setdefault("log", env["logs"].append)
+    kw.setdefault("notify", lambda title, message, url=None: env["notes"].append((title, message, url)))
     kw.setdefault("now", lambda: datetime.fromisoformat(now.replace("Z", "+00:00")))
     return watch.watch_once(modes(trigger), env["path"], **kw)
 
@@ -302,3 +305,83 @@ def test_a_failing_mode_does_not_block_the_other(env):
     finally:
         watch.review_pr = real
     assert env["labels"] == [FLASH_LABEL]
+
+
+def test_poll_asks_only_for_recent_activity_with_an_overlap(env):
+    once(env, now=T0)
+    assert env["since_args"][-1] == "2026-12-02T10:00:00Z"  # first poll: when the watcher started
+    once(env, now=LATER)
+    assert env["since_args"][-1] == "2026-12-02T10:00:00Z"  # 10 min before the last poll would predate the start: clamped
+    once(env, now="2026-12-02T10:40:00Z")
+    assert env["since_args"][-1] == "2026-12-02T10:20:00Z"  # 10 minutes before the previous successful poll
+
+
+def test_a_failed_listing_does_not_advance_the_poll_window(env):
+    once(env, now=T0)
+    env["list_error"] = GhError("down")
+    once(env, now=LATER)
+    env["list_error"] = None
+    once(env, now="2026-12-02T10:40:00Z")
+    assert env["since_args"][-1] == "2026-12-02T10:00:00Z"  # still measured from the last SUCCESSFUL poll (T0)
+
+
+def test_a_pending_retry_is_revisited_even_when_the_pr_leaves_the_feed(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    env["review_error"] = RuntimeError("boom")
+    once(env, now=AFTER)
+    env["review_error"] = None
+    env["prs"] = []  # no new activity, so the feed no longer lists it
+    assert once(env, now=LATER) == 1
+
+
+def test_notifies_with_a_link_to_the_pending_review(env):
+    start(env)
+    env["comments"][A] = [comment(11, body=FLASH_TRIGGER)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER)
+    (title, message, url), = env["notes"]
+    assert "acme/widgets#1" in title and "flash" in message and "1 inline" in message
+    assert url == "https://github.com/x/y/pull/1#pullrequestreview-1"
+
+
+def test_notifies_with_the_pr_link_when_not_posted(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    env["post_error"] = PendingReviewExists("you already have a pending review")
+    once(env, now=AFTER)
+    (title, message, url), = env["notes"]
+    assert "not posted" in message.lower() and url == "https://github.com/acme/widgets/pull/1"
+
+
+def test_notifies_when_it_gives_up(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    env["review_error"] = RuntimeError("boom")
+    for i in range(3):
+        once(env, now=AFTER)
+    assert len(env["notes"]) == 1 and "gave up" in env["notes"][0][1].lower()
+    assert env["notes"][0][2] == "https://github.com/acme/widgets/pull/1"
+
+
+def test_dry_run_notifies_with_the_pr_link(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER, post=False)
+    (_, message, url), = env["notes"]
+    assert "dry run" in message.lower() and url == "https://github.com/acme/widgets/pull/1"
+
+
+def test_a_notification_failure_never_breaks_the_watcher(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+
+    def boom(title, message, url=None):
+        raise RuntimeError("no notification centre")
+
+    assert once(env, now=AFTER, notify=boom) == 1 and len(env["posted"]) == 1
