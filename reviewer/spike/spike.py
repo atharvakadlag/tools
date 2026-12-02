@@ -69,6 +69,13 @@ def parse_json_reply(text: str) -> dict | None:
     return None
 
 
+def describe_error(exc: Exception) -> str:
+    """Label 401/403 as auth problems so they are not mistaken for model failures."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
+        return f"AUTH ERROR {exc.response.status_code} (key rejected; not a model result)"
+    return f"{type(exc).__name__}: {exc}"
+
+
 _AUTH_HEADER: dict[str, str] = {}
 
 
@@ -112,7 +119,7 @@ def check_tool_call(model: str, base_url: str) -> CheckResult:
             return CheckResult("tool_call", True, "round trip ok")
         return CheckResult("tool_call", False, "empty final answer after tool result")
     except Exception as exc:  # spike: report anything as a failed check
-        return CheckResult("tool_call", False, f"{type(exc).__name__}: {exc}")
+        return CheckResult("tool_call", False, describe_error(exc))
 
 
 def check_json_output(model: str, base_url: str, runs: int = 5) -> CheckResult:
@@ -124,7 +131,7 @@ def check_json_output(model: str, base_url: str, runs: int = 5) -> CheckResult:
             if parsed is not None and isinstance(parsed.get("findings"), list):
                 ok += 1
     except Exception as exc:
-        return CheckResult("json_output", False, f"{type(exc).__name__}: {exc}")
+        return CheckResult("json_output", False, describe_error(exc))
     return CheckResult("json_output", ok == runs, f"{ok}/{runs} replies parsed")
 
 
