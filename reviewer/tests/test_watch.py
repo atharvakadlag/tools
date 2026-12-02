@@ -45,6 +45,15 @@ def env(monkeypatch, tmp_path):
             raise st["review_error"]
         return ReviewResult(inline=[fnd()], head_sha="head-" + str(len(st["reviewed"])))
 
+    def fake_followup(ref, cfg, client, verify_client=None, previous=None):
+        st["reviewed"].append(str(ref))
+        st.setdefault("cfgs", []).append(cfg)
+        st.setdefault("previous", []).append(previous)
+        if st["review_error"]:
+            raise st["review_error"]
+        return ReviewResult(inline=[fnd()], head_sha="fu-head", followup=["- **fixed** `a.py:2`: x"],
+                            followup_counts={"fixed": 1, "still_present": 1, "unclear": 0, "new": 1})
+
     def fake_post(ref, head_sha, result, replace=False, label=""):
         if st["post_error"]:
             raise st["post_error"]
@@ -57,17 +66,18 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(watch, "list_recent_prs", list_prs)
     monkeypatch.setattr(watch, "list_pr_comments", list_comments)
     monkeypatch.setattr(watch, "review_pr", fake_review)
+    monkeypatch.setattr(watch, "followup_pr", fake_followup)
     monkeypatch.setattr(watch, "post_pending_review", fake_post)
     return st
 
 
 FLASH_TRIGGER = "/run-atharva-rerview"
 FULL_CFG, FLASH_CFG = Config(), Config(passes=[])
-FLASH_LABEL = "flash: " + FLASH_CFG.review.model  # the label names the mode and the model that wrote the review
+FLASH_LABEL = "rerview: " + FLASH_CFG.review.model  # the label names the mode and the model that wrote the review
 
 
 def modes(trigger=TRIGGER):
-    return [Mode("full", trigger, FULL_CFG, object(), None), Mode("flash", FLASH_TRIGGER, FLASH_CFG, object(), None)]
+    return [Mode("full", trigger, FULL_CFG, object(), None), Mode("rerview", FLASH_TRIGGER, FLASH_CFG, object(), None, kind="followup")]
 
 
 def once(env, now=T0, trigger=TRIGGER, **kw):
@@ -295,9 +305,7 @@ def test_a_failing_mode_does_not_block_the_other(env):
     real = watch.review_pr
 
     def flaky(ref, cfg, client, verify_client=None):
-        if cfg is FULL_CFG:
-            raise RuntimeError("boom")
-        return real(ref, cfg, client, verify_client)
+        raise RuntimeError("boom")
 
     watch.review_pr = flaky
     try:
@@ -342,7 +350,8 @@ def test_notifies_with_a_link_to_the_pending_review(env):
     env["prs"] = [(A, "u2")]
     once(env, now=AFTER)
     (title, message, url), = env["notes"]
-    assert "acme/widgets#1" in title and "flash" in message and "1 inline" in message
+    assert "acme/widgets#1" in title and "rerview" in message and "1 fixed" in message and "1 still present" in message
+    assert "1 new" in message
     assert url == "https://github.com/x/y/pull/1#pullrequestreview-1"
 
 
@@ -385,3 +394,50 @@ def test_a_notification_failure_never_breaks_the_watcher(env):
         raise RuntimeError("no notification centre")
 
     assert once(env, now=AFTER, notify=boom) == 1 and len(env["posted"]) == 1
+
+
+def last_review(env, key="acme/widgets#1"):
+    return json.loads(env["path"].read_text())["prs"][key].get("last_review")
+
+
+def test_a_posted_review_is_recorded_so_a_followup_can_check_it(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER)
+    rec = last_review(env)
+    assert rec["head"] == "head-1" and rec["mode"] == "full"
+    assert rec["findings"][0]["file"] == "a.py" and rec["findings"][0]["comment"] == "Division by zero"
+
+
+def test_followup_gets_the_recorded_review_and_records_its_own_result(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER)
+    env["comments"][A].append(comment(12, body=FLASH_TRIGGER, created=LATER))
+    env["prs"] = [(A, "u3")]
+    once(env, now=LATER)
+    assert env["previous"][0]["head"] == "head-1" and env["previous"][0]["findings"][0]["file"] == "a.py"
+    assert last_review(env)["head"] == "fu-head" and last_review(env)["mode"] == "rerview"
+
+
+def test_followup_without_a_recorded_review_gets_none(env):
+    start(env)
+    env["comments"][A] = [comment(11, body=FLASH_TRIGGER)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER)
+    assert env["previous"] == [None]
+
+
+def test_dry_runs_and_unposted_reviews_are_not_recorded(env):
+    start(env)
+    env["comments"][A] = [comment(11)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER, post=False)
+    assert last_review(env) is None
+    env["comments"][A].append(comment(12, created=LATER))
+    env["prs"] = [(A, "u3")]
+    env["post_error"] = PendingReviewExists("you already have a pending review")
+    once(env, now=LATER)
+    assert last_review(env) is None

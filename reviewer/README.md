@@ -63,7 +63,7 @@ Spike results for which Sarvam models handle tool calling and JSON: `docs/spike-
 | Comment | Runs |
 |---|---|
 | `/run-atharva-review` | the full pipeline (your `[review]`/`[verify]` models, passes, merge) |
-| `/run-atharva-rerview` | `flash`: DeepSeek V4 Flash (`deepseekv4.1-flash-1017`) for both review and verify, no cross-file passes |
+| `/run-atharva-rerview` | a follow-up for after the author pushes fixes: DeepSeek V4 Flash (`deepseekv4.1-flash-1017`) checks each finding of the earlier review against the current code (fixed / still present / unclear) and reviews only the commits since it |
 
 ```bash
 SARVAM_API_KEY=... reviewer watch            # polls every 60s until Ctrl-C
@@ -73,7 +73,8 @@ reviewer watch --dry-run                      # review but post nothing
 
 - Put the command alone on the first line of the comment (text after it is fine). Quoted or mid-sentence uses do not count, and neither does anyone else's comment, even on your own PR.
 - Comments written before the watcher first ran are ignored. Each trigger comment is handled once; a review that keeps failing is given up on after 3 tries.
-- GitHub allows one pending review per person per PR, so running both commands on a PR leaves the later review pending, and its body says which mode wrote it (`Automated first-pass review (flash: deepseekv4.1-flash-1017)`). A new run replaces only a pending review this tool wrote; a hand-written one is left alone.
+- The follow-up needs an earlier review the watcher posted (it records each one's findings and head commit). Without one it reviews the whole PR and says so. If the earlier commit is gone (force-push) it also reviews the whole PR and says so. Findings still present are posted again as inline comments marked "Still present from the previous review"; fixed and unclear ones are listed in the review body.
+- GitHub allows one pending review per person per PR, so running both commands on a PR leaves the later review pending, and its body says which mode wrote it (`Automated first-pass review (rerview: deepseekv4.1-flash-1017)`). A new run replaces only a pending review this tool wrote; a hand-written one is left alone.
 - State lives in `~/.local/state/reviewer/watch.json` (`--state` to move it). Commands and modes are set in the config (`trigger`, `[modes.<name>]`; see `config.example.toml`).
 - Only conversation comments count, not inline review comments.
 

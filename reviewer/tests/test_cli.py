@@ -111,8 +111,9 @@ def test_watch_once_posts_by_default_with_a_mode_per_trigger(wenv):
     assert cli.main(["watch", "--once", "--state", str(wenv["tmp"] / "s.json")]) == 0
     (args, kw), = wenv["once"]
     assert kw["post"] is True and wenv["loop"] == []
-    assert [(m.name, m.trigger) for m in args[0]] == [("full", "/run-atharva-review"), ("flash", "/run-atharva-rerview")]
+    assert [(m.name, m.trigger) for m in args[0]] == [("full", "/run-atharva-review"), ("rerview", "/run-atharva-rerview")]
     assert args[0][1].cfg.review.model == "deepseekv4.1-flash-1017" and args[0][1].cfg.passes == []
+    assert [m.kind for m in args[0]] == ["review", "followup"]
 
 
 def test_watch_dry_run_flag(wenv):

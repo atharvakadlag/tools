@@ -193,3 +193,108 @@ def test_merge_failure_keeps_everything_and_reports_it(wire):
     result = review_pr(REF, Config(passes=[]), FakeClient(responder=responder))
     assert len(result.inline) == 2 and result.merged == []
     assert any("merge step failed" in e for e in result.errors)
+
+
+# ---- follow-up review ------------------------------------------------------------------------------------------
+
+from reviewer.pipeline import followup_pr  # noqa: E402
+
+DELTA_B = "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1,1 +1,2 @@\n x\n+y\n"
+
+
+def prev_finding(**kw):
+    return {**{"file": "a.py", "line": 2, "severity": "medium", "confidence": 0.8, "category": "bug",
+               "comment": "first issue", "evidence": "reads b"}, **kw}
+
+
+def followup_client(statuses=None, new=None):
+    """Routes by system prompt: earlier-finding checks, verification, merging, and the review itself."""
+    statuses = statuses or {}
+    calls = {"review_users": [], "checks": 0}
+
+    def responder(model, messages, tools):
+        system, user = messages[0]["content"], messages[1]["content"]
+        if "earlier code-review finding" in system:
+            calls["checks"] += 1
+            status = next((s for key, s in statuses.items() if key in user), "unclear")
+            return reply(json.dumps({"status": status, "reason": f"why {status}"}))
+        if is_verify(messages):
+            return reply(json.dumps({"verdict": "confirmed", "reason": "checked"}))
+        if "same underlying issue" in system:
+            return reply(json.dumps({"groups": []}))
+        calls["review_users"].append(user)
+        return reply(json.dumps({"findings": new or []}))
+
+    client = FakeClient(responder=responder)
+    client.calls_info = calls
+    return client
+
+
+@pytest.fixture
+def delta(wire, monkeypatch):
+    wire["pr"] = make_pr("a.py", "b.py")
+    wire["fetched"] = []
+    monkeypatch.setattr(github, "fetch_commit", lambda root, sha: wire["fetched"].append(sha))
+    monkeypatch.setattr(github, "local_diff", lambda root, sha: DELTA_B)
+    return wire
+
+
+def previous(*findings, head="old"):
+    return {"head": head, "findings": list(findings)}
+
+
+def test_followup_reports_each_earlier_finding_and_reviews_only_the_new_commits(delta):
+    client = followup_client({"first issue": "fixed", "second issue": "still_present"}, new=[finding(file="b.py", line=2, comment="New problem in b")])
+    prev = previous(prev_finding(), prev_finding(line=1, comment="second issue"))
+    result = followup_pr(REF, Config(passes=[]), client, None, prev)
+    assert delta["fetched"] == ["old"]
+    assert result.followup_counts == {"fixed": 1, "still_present": 1, "unclear": 0, "new": 1}
+    assert len(result.followup) == 2 and "fixed" in result.followup[0] and "still present" in result.followup[1]
+    comments = [f.comment for f in result.inline + result.body_only]
+    assert any(c.startswith("Still present from the previous review") and "second issue" in c for c in comments)
+    assert "New problem in b" in comments and not any("first issue" in c for c in comments)
+    review_prompts = client.calls_info["review_users"]
+    assert review_prompts and all("### b.py" in u and "### a.py" not in u for u in review_prompts)
+    assert result.head_sha == "head1" and result.errors == []
+
+
+def test_followup_with_no_new_commits_only_checks_earlier_findings(delta):
+    client = followup_client({"first issue": "fixed"})
+    result = followup_pr(REF, Config(passes=[]), client, None, previous(prev_finding(), head="head1"))
+    assert client.calls_info["review_users"] == [] and delta["fetched"] == []
+    assert result.followup_counts["fixed"] == 1 and result.inline == [] and result.body_only == []
+
+
+def test_followup_without_a_recorded_review_reviews_everything_and_says_so(delta):
+    client = followup_client(new=[finding(file="a.py", line=2)])
+    result = followup_pr(REF, Config(passes=[]), client, None, None)
+    assert any("No earlier automated review" in line for line in result.followup)
+    assert len(result.inline) == 1 and client.calls_info["checks"] == 0
+    assert result.followup_counts == {"fixed": 0, "still_present": 0, "unclear": 0, "new": 1}
+
+
+def test_followup_when_the_old_commit_is_gone_reviews_the_whole_pr(delta, monkeypatch):
+    def gone(root, sha):
+        raise github.GhError("not our ref")
+    monkeypatch.setattr(github, "fetch_commit", gone)
+    client = followup_client({"first issue": "fixed"})
+    result = followup_pr(REF, Config(passes=[]), client, None, previous(prev_finding()))
+    assert any("previous commit" in line.lower() for line in result.followup)
+    users = client.calls_info["review_users"]
+    assert users and all("### a.py" in u and "### b.py" in u for u in users)
+
+
+def test_followup_check_failures_are_reported_not_fatal(delta):
+    def responder(model, messages, tools):
+        if "earlier code-review finding" in messages[0]["content"]:
+            raise RuntimeError("boom")
+        return reply(json.dumps({"findings": []}))
+    result = followup_pr(REF, Config(passes=[]), FakeClient(responder=responder), None, previous(prev_finding()))
+    assert result.followup_counts["unclear"] == 1 and any("boom" in e for e in result.errors)
+
+
+def test_followup_of_a_pr_with_only_ignored_files_does_nothing(wire, monkeypatch):
+    wire["pr"] = make_pr()
+    client = followup_client()
+    result = followup_pr(REF, Config(passes=[]), client, None, previous(prev_finding()))
+    assert client.calls == [] and result.head_sha == "head1"

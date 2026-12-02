@@ -132,23 +132,27 @@ def format_comment(f: Finding) -> str:
 AUTOMATED_PREFIX = "Automated first-pass review"
 
 
+def _followup_block(result: ReviewResult) -> str:
+    return ("\n\nFollow-up on the previous review:\n" + "\n".join(result.followup)) if result.followup else ""
+
+
 def _review_body(result: ReviewResult, anchored_failed: bool = False, label: str = "") -> str:
     head = f"{AUTOMATED_PREFIX} ({label})" if label else AUTOMATED_PREFIX
     if not result.inline and not result.body_only:
         if result.errors:
             return (f"{head} ran but is incomplete: "
-                    f"{len(result.errors)} stage(s) failed, so absence of comments is not a clean result.")
-        lines = [f"{head} ran: no issues found."]
+                    f"{len(result.errors)} stage(s) failed, so absence of comments is not a clean result." + _followup_block(result))
+        lines = [f"{head} ran: no {'new ' if result.followup else ''}issues found."]
         if result.rejected:
             lines.append(f"{len(result.rejected)} candidate finding(s) were dropped after verification or below the strictness threshold.")
-        return "\n".join(lines)
+        return "\n".join(lines) + _followup_block(result)
     lines = [f"{head}: {len(result.inline)} inline comment(s)."]
     if result.body_only:
         lines += ["", "GitHub could not attach inline comments, so all findings are listed here:" if anchored_failed
                   else "Findings that could not be attached to a changed line:"]
         for f in result.body_only:
             lines.append(f"- **{f.severity}** `{f.file}:{f.line}` — {f.comment}")
-    return "\n".join(lines)
+    return "\n".join(lines) + _followup_block(result)
 
 
 def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace: bool | str = False,
@@ -181,7 +185,7 @@ def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace
         if not payload["comments"]:
             raise
         # GitHub rejects the whole review if any inline anchor is invalid: keep every finding by moving them to the body.
-        moved = ReviewResult(inline=[], body_only=result.body_only + result.inline)
+        moved = ReviewResult(inline=[], body_only=result.body_only + result.inline, followup=result.followup)
         payload = {"commit_id": head_sha, "body": _review_body(moved, anchored_failed=True, label=label), "comments": []}
         out = run_gh(["api", base, "-X", "POST", "--input", "-"], input=json.dumps(payload))
     return json.loads(out)["html_url"]

@@ -76,9 +76,9 @@ def watch_main(argv: list[str]) -> int:
         print(f"error: bad config: {exc}", file=sys.stderr)
         return 2
     modes = []
-    for name, trigger, mode_cfg in mode_configs(cfg):
+    for name, trigger, mode_cfg, kind in mode_configs(cfg):
         client, verify_client = _clients(mode_cfg, key)
-        modes.append(Mode(name, trigger, mode_cfg, client, verify_client))
+        modes.append(Mode(name, trigger, mode_cfg, client, verify_client, kind))
     state_path = Path(args.state) if args.state else DEFAULT_STATE_PATH
     if args.once:
         watch_once(modes, state_path, post=not args.dry_run)

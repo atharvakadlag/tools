@@ -54,11 +54,12 @@ class ModeConfig:
     model: str                       # reviews with it, and verifies with it unless verify_model is set
     verify_model: str | None = None
     passes: list[str] | None = None  # None inherits the main config's passes
+    kind: str = "review"             # "review": a fresh review. "followup": check the earlier review's findings, review only what changed since
 
 
 def _default_modes() -> dict[str, ModeConfig]:
-    # A quick second opinion: one model end to end, per-file review only.
-    return {"flash": ModeConfig(trigger="/run-atharva-rerview", model="deepseekv4.1-flash-1017", passes=[])}
+    # A fast follow-up after the author pushes fixes: one model end to end, per-file review of the new commits only.
+    return {"rerview": ModeConfig(trigger="/run-atharva-rerview", model="deepseekv4.1-flash-1017", passes=[], kind="followup")}
 
 
 @dataclass
@@ -79,16 +80,16 @@ class Config:
         return self.profiles.get(model) or self.profiles[self.default_profile]
 
 
-def mode_configs(cfg: Config) -> list[tuple[str, str, Config]]:
-    """(name, trigger, config) for the full pipeline and every extra mode, each a copy: the base is never mutated."""
-    out = [("full", cfg.trigger, cfg)]
+def mode_configs(cfg: Config) -> list[tuple[str, str, Config, str]]:
+    """(name, trigger, config, kind) for the full pipeline and every extra mode, each a copy: the base is never mutated."""
+    out = [("full", cfg.trigger, cfg, "review")]
     for name, mode in cfg.modes.items():
         derived = copy.deepcopy(cfg)
         derived.review.model = mode.model
         derived.verify.model = mode.verify_model or mode.model
         if mode.passes is not None:
             derived.passes = list(mode.passes)
-        out.append((name, mode.trigger, derived))
+        out.append((name, mode.trigger, derived, mode.kind))
     return out
 
 
@@ -101,7 +102,7 @@ def _check_trigger(trigger: object, where: str) -> str:
 def _modes(raw: dict) -> dict[str, ModeConfig]:
     modes = {}
     for name, m in raw.items():
-        unknown = set(m) - {"trigger", "model", "verify_model", "passes"}
+        unknown = set(m) - {"trigger", "model", "verify_model", "passes", "kind"}
         if unknown:
             raise ValueError(f"[modes.{name}]: unknown keys {sorted(unknown)}")
         if "model" not in m or "trigger" not in m:
@@ -112,7 +113,10 @@ def _modes(raw: dict) -> dict[str, ModeConfig]:
             if bad:
                 raise ValueError(f"[modes.{name}]: unknown passes {bad}; known: {list(PASS_NAMES)}")
             passes = list(passes)
-        modes[name] = ModeConfig(_check_trigger(m["trigger"], f"[modes.{name}]"), m["model"], m.get("verify_model"), passes)
+        kind = m.get("kind", "review")
+        if kind not in ("review", "followup"):
+            raise ValueError(f"[modes.{name}]: kind must be 'review' or 'followup' (got {kind!r})")
+        modes[name] = ModeConfig(_check_trigger(m["trigger"], f"[modes.{name}]"), m["model"], m.get("verify_model"), passes, kind)
     return modes
 
 

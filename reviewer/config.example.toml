@@ -15,11 +15,15 @@ passes = ["siblings", "claims", "behaviour"]
 trigger = "/run-atharva-review"   # PR comment that runs this full pipeline in `reviewer watch`
 
 # Extra review modes for `reviewer watch`: each has its own trigger comment. Anything unset inherits the above.
-# This is the built-in default; edit or add more. verify_model defaults to model.
-[modes.flash]
+# kind = "review"   a fresh review.
+# kind = "followup" for after the author pushes: checks each finding of the earlier review against the current
+#                   code (fixed / still present / unclear) and reviews only the commits since that review.
+# verify_model defaults to model. This is the built-in default; edit or add more.
+[modes.rerview]
 trigger = "/run-atharva-rerview"
 model = "deepseekv4.1-flash-1017"
 passes = []
+kind = "followup"
 
 [review]
 model = "glm5.3"

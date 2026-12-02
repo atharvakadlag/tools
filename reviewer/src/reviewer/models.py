@@ -60,5 +60,7 @@ class ReviewResult:
     body_only: list[Finding] = field(default_factory=list)
     rejected: list[Finding] = field(default_factory=list)
     merged: list[Finding] = field(default_factory=list)  # duplicates folded into another finding
+    followup: list[str] = field(default_factory=list)  # follow-up reviews: one line per earlier finding, plus notes
+    followup_counts: dict[str, int] = field(default_factory=dict)  # fixed / still_present / unclear / new
     errors: list[str] = field(default_factory=list)
     head_sha: str = ""

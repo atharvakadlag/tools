@@ -16,7 +16,8 @@ from .github import (GhError, PendingReviewExists, list_pr_comments, list_recent
                      post_pending_review, viewer_login)
 from .llm import ChatClient
 from .notify import notify as _notify
-from .pipeline import review_pr
+from .models import Finding, ReviewResult
+from .pipeline import STILL_PRESENT, followup_pr, review_pr
 
 DEFAULT_STATE_PATH = Path.home() / ".local" / "state" / "reviewer" / "watch.json"
 DEFAULT_TRIGGER = "/run-atharva-review"
@@ -32,6 +33,7 @@ class Mode:
     cfg: Config
     client: ChatClient
     verify_client: ChatClient | None = None
+    kind: str = "review"  # "followup" checks the previous review's findings and reviews only what changed since
 
     @property
     def label(self) -> str:
@@ -50,6 +52,21 @@ def _tell(notify: Notify, log: Callable[[str], None], title: str, message: str, 
         notify(title, message, url)
     except Exception as exc:  # a notification problem must never affect the review
         log(f"notification failed: {exc}")
+
+
+def _recorded(f: Finding) -> dict:
+    comment = f.comment[len(STILL_PRESENT):] if f.comment.startswith(STILL_PRESENT) else f.comment
+    return {"file": f.file, "line": f.line, "severity": f.severity, "confidence": f.confidence,
+            "category": f.category, "comment": comment[:2000], "evidence": f.evidence[:1000]}
+
+
+def _ready_message(mode: "Mode", result: ReviewResult) -> str:
+    extra = f", {len(result.errors)} stage error(s)" if result.errors else ""
+    if mode.kind == "followup":
+        c = result.followup_counts
+        return (f"{mode.name}: {c.get('fixed', 0)} fixed, {c.get('still_present', 0)} still present, "
+                f"{c.get('unclear', 0)} unclear, {c.get('new', 0)} new{extra}. Click to open.")
+    return f"{mode.name}: {len(result.inline)} inline comment(s), {len(result.body_only)} in the body{extra}. Click to open."
 
 
 def _stderr_log(msg: str) -> None:
@@ -90,20 +107,23 @@ def is_trigger(body: str, trigger: str) -> bool:
 
 
 def _run_mode(mode: Mode, ref, key: str, newest: int, mstate: dict, post: bool, log: Callable[[str], None],
-              notify: Notify) -> bool:
+              notify: Notify, entry: dict) -> bool:
     """Review for one trigger. Returns whether a review was produced. Updates the mode's retry state."""
     log(f"{key}: {mode.trigger} found (comment {newest}); reviewing [{mode.name}]")
     done, produced = False, False
     try:
-        result = review_pr(ref, mode.cfg, mode.client, mode.verify_client)
+        if mode.kind == "followup":
+            result = followup_pr(ref, mode.cfg, mode.client, mode.verify_client, previous=entry.get("last_review"))
+        else:
+            result = review_pr(ref, mode.cfg, mode.client, mode.verify_client)
         produced = True
         if post:
             try:
                 url = post_pending_review(ref, result.head_sha, result, replace="automated", label=mode.label)
                 log(f"{key}: pending review created: {url}")
-                extra = f", {len(result.errors)} stage error(s)" if result.errors else ""
-                _tell(notify, log, f"Review ready: {key}",
-                      f"{mode.name}: {len(result.inline)} inline comment(s), {len(result.body_only)} in the body{extra}. Click to open.", url)
+                _tell(notify, log, f"Review ready: {key}", _ready_message(mode, result), url)
+                entry["last_review"] = {"head": result.head_sha, "mode": mode.name,
+                                        "findings": [_recorded(f) for f in result.inline + result.body_only]}
                 done = True
             except PendingReviewExists as exc:
                 log(f"{key}: not posted: {exc}")
@@ -181,7 +201,7 @@ def watch_once(modes: list[Mode], state_path: Path, *, post: bool = True, notify
             else:
                 mstates[m.name]["pending"] = 0
         for newest, m in sorted(due, key=lambda t: t[0]):
-            produced += _run_mode(m, ref, key, newest, mstates[m.name], post, log, notify)
+            produced += _run_mode(m, ref, key, newest, mstates[m.name], post, log, notify, entry)
             save_state(state_path, state)
     save_state(state_path, state)  # also persists the poll time when nothing was due
     return produced

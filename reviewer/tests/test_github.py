@@ -315,3 +315,21 @@ def test_label_goes_in_the_review_body_without_breaking_replace_recognition(gh):
     assert body.startswith("Automated first-pass review (flash: deepseekv4.1-flash-1017)")
     post_pending_review(REF, "h", ReviewResult(), label="flash")
     assert json.loads(gh.posts()[1][1])["body"].startswith("Automated first-pass review (flash) ran: no issues found")
+
+
+def test_followup_section_in_the_review_body(gh):
+    lines = ["- **fixed** `a.py:2`: first issue (the guard was added)", "- **still present** `a.py:1`: second issue"]
+    post_pending_review(REF, "h", ReviewResult(inline=[fnd()], followup=lines), label="rerview")
+    body = json.loads(gh.posts()[0][1])["body"]
+    assert "Follow-up on the previous review" in body and all(line in body for line in lines)
+
+
+def test_followup_with_nothing_new_still_says_so_and_lists_the_checks(gh):
+    post_pending_review(REF, "h", ReviewResult(followup=["- **fixed** `a.py:2`: first issue"]), label="rerview")
+    body = json.loads(gh.posts()[0][1])["body"]
+    assert body.startswith("Automated first-pass review (rerview) ran: no new issues found") and "**fixed**" in body
+
+
+def test_followup_with_errors_is_not_called_clean(gh):
+    post_pending_review(REF, "h", ReviewResult(errors=["boom"], followup=["- **unclear** `a.py:2`: x"]))
+    assert "no new issues found" not in json.loads(gh.posts()[0][1])["body"] and "incomplete" in json.loads(gh.posts()[0][1])["body"]
