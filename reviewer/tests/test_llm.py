@@ -91,3 +91,24 @@ def test_client_retries_transport_errors():
 
     client, _ = make(handler)
     assert client.chat("m", [])["content"] == "hi"
+
+
+def test_client_exposes_finish_reason_for_diagnostics():
+    def handler(request):
+        return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": ""}}]})
+
+    client, _ = make(handler)
+    assert client.chat("m", [])["finish_reason"] == "length"
+
+
+def test_client_sends_max_tokens_when_configured():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = request.read()
+        return ok()
+
+    client = SarvamClient("KEY", "https://example.test", "api-subscription-key", max_tokens=1234,
+                          transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    client.chat("m", [])
+    assert b'"max_tokens":1234' in seen["body"].replace(b" ", b"")

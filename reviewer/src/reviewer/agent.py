@@ -13,6 +13,7 @@ class AgentError(Exception):
 
 
 FINAL_NUDGE = "Step limit reached. Give your final answer now, without calling any more tools."
+TRUNCATED_NUDGE = "Your reply was cut off before you gave an answer. Think more briefly and give your answer now."
 JSON_NUDGE = "Your reply was not valid JSON. Reply again with ONLY the JSON object, no prose and no code fences."
 
 
@@ -57,6 +58,9 @@ def _loop(client: ChatClient, model: str, messages: list[dict], toolbox: Toolbox
         messages.append(_clean(msg))
         calls = msg.get("tool_calls") or []
         if not calls:
+            if not (msg.get("content") or "").strip() and msg.get("finish_reason") == "length":
+                messages.append({"role": "user", "content": TRUNCATED_NUDGE})
+                continue
             return msg.get("content") or ""
         for call in calls:
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": _run_tool(toolbox, call)})

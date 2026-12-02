@@ -57,3 +57,9 @@ def test_verify_stage_can_use_different_model(tmp_path):
     cfg = load_config(write(tmp_path, '[verify]\nmodel = "glm5.3"\n'))
     assert cfg.review.model == "sarvam-105b"
     assert cfg.verify.model == "glm5.3"
+
+
+def test_max_tokens_default_and_override(tmp_path):
+    assert load_config(None).review.max_tokens == 32000
+    cfg = load_config(write(tmp_path, '[review]\nmax_tokens = 8000\n'))
+    assert cfg.review.max_tokens == 8000 and cfg.verify.max_tokens == 8000

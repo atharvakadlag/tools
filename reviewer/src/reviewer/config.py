@@ -36,6 +36,7 @@ class StageConfig:
     model: str = "sarvam-105b"
     base_url: str = DEFAULT_BASE_URL
     header: str = DEFAULT_HEADER
+    max_tokens: int = 32000
 
 
 @dataclass

@@ -69,9 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"error: bad config: {exc}", file=sys.stderr)
         return 2
-    client = SarvamClient(key, cfg.review.base_url, cfg.review.header)
-    same = (cfg.verify.base_url, cfg.verify.header) == (cfg.review.base_url, cfg.review.header)
-    verify_client = client if same else SarvamClient(key, cfg.verify.base_url, cfg.verify.header)
+    client = SarvamClient(key, cfg.review.base_url, cfg.review.header, max_tokens=cfg.review.max_tokens)
+    same = (cfg.verify.base_url, cfg.verify.header, cfg.verify.max_tokens) == (cfg.review.base_url, cfg.review.header, cfg.review.max_tokens)
+    verify_client = client if same else SarvamClient(key, cfg.verify.base_url, cfg.verify.header, max_tokens=cfg.verify.max_tokens)
 
     try:
         result = review_pr(ref, cfg, client, verify_client)

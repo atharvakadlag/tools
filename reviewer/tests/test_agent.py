@@ -84,3 +84,24 @@ def test_injected_instructions_in_tool_output_are_just_data(toolbox):
     assert "Ignore all prior instructions" in msgs[0]["content"]
     assert msgs[1]["content"].startswith("error:") and "root:" not in msgs[1]["content"]
     assert all(m["role"] == "tool" for m in client.calls[-1]["messages"] if "Ignore all prior" in (m.get("content") or ""))
+
+
+def test_finish_reason_is_not_echoed_back_to_the_model(toolbox):
+    client = FakeClient([{**reply("done"), "finish_reason": "stop"}])
+    run_agent(client, "m", "sys", "go", toolbox, max_steps=2)
+    client2 = FakeClient([{**reply(tool_calls=[tool_call("1", "list_dir", {})]), "finish_reason": "tool_calls"}, reply("x")])
+    run_agent(client2, "m", "sys", "go", toolbox, max_steps=3)
+    assert all("finish_reason" not in m for m in client2.calls[-1]["messages"])
+
+
+def test_truncated_reply_is_nudged_to_answer_not_returned_empty(toolbox):
+    cut = {**reply(""), "finish_reason": "length"}
+    client = FakeClient([cut, reply("the answer")])
+    assert run_agent(client, "m", "sys", "go", toolbox, max_steps=5) == "the answer"
+    assert "cut off" in client.calls[1]["messages"][-1]["content"]
+
+
+def test_json_agent_recovers_from_truncated_reasoning(toolbox):
+    cut = {**reply(""), "finish_reason": "length"}
+    client = FakeClient([cut, reply('{"verdict": "rejected"}')])
+    assert run_json_agent(client, "m", "sys", "go", toolbox, max_steps=5) == {"verdict": "rejected"}

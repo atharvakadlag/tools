@@ -28,7 +28,9 @@ class SarvamClient:
         sleep: Callable[[float], None] = time.sleep,
         max_tries: int = 5,
         timeout: float = 300.0,
+        max_tokens: int | None = None,
     ):
+        self.max_tokens = max_tokens
         self.base_url = base_url
         self.max_tries = max_tries
         self._sleep = sleep
@@ -40,6 +42,8 @@ class SarvamClient:
 
     def chat(self, model: str, messages: list[dict], tools: list[dict] | None = None) -> dict:
         payload: dict = {"model": model, "messages": messages}
+        if self.max_tokens:
+            payload["max_tokens"] = self.max_tokens
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -63,7 +67,8 @@ class SarvamClient:
             if resp.status_code >= 400:
                 raise LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
             try:
-                return resp.json()["choices"][0]["message"]
+                choice = resp.json()["choices"][0]
+                return {**choice["message"], "finish_reason": choice.get("finish_reason")}
             except (KeyError, IndexError, ValueError) as exc:
                 raise LLMError(f"unexpected response shape: {resp.text[:300]}") from exc
         raise LLMError(f"gave up after {self.max_tries} tries ({last})")
