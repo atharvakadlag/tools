@@ -6,6 +6,12 @@ max_steps = 15          # tool-loop steps per agent run
 concurrency = 3         # parallel agents
 context_tokens = 60000  # budget per file group (sarvam-105b has 128K)
 # ignore = ["*.lock", "dist/*"]   # replaces the built-in list
+# Whole-PR passes that run besides the per-file review, each one agent looking across files:
+#   siblings  - a new field/flag is missing wherever its closest existing sibling is handled
+#   claims    - the PR description's and added comments' claims against the code and tests
+#   behaviour - what the caller sees when the option is on/off/silently ignored; overwritten values
+# Remove a name to turn that pass off; [] runs only the per-file review.
+passes = ["siblings", "claims", "behaviour"]
 
 [review]
 model = "sarvam-105b"
@@ -26,10 +32,3 @@ categories_deny = []          # e.g. ["style"]
 [profiles."glm5.3"]
 min_severity = "medium"
 min_confidence = 0.6
-
-# Whole-PR passes that run besides the per-file review, each one agent looking across files:
-#   siblings  - a new field/flag is missing wherever its closest existing sibling is handled
-#   claims    - the PR description's and added comments' claims against the code and tests
-#   behaviour - what the caller sees when the option is on/off/silently ignored; overwritten values
-# Remove a name to turn that pass off; [] runs only the per-file review.
-passes = ["siblings", "claims", "behaviour"]

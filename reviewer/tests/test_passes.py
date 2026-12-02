@@ -107,3 +107,11 @@ def test_review_prompt_carries_the_new_instructions(phrase):
 def test_review_prompt_logging_and_clutter_categories_are_valid():
     for cat in ("logging", "clutter", "compat", "requirements"):
         assert cat in SYSTEM_PROMPT
+
+
+def test_example_config_sets_passes_at_the_top_level():
+    import tomllib
+    from pathlib import Path
+    raw = tomllib.loads((Path(__file__).parent.parent / "config.example.toml").read_text())
+    assert raw["passes"] == list(PASSES)
+    assert all("passes" not in v for v in raw["profiles"].values())
