@@ -1,0 +1,87 @@
+"""Tool-using agent loop and JSON extraction."""
+from __future__ import annotations
+
+import json
+import re
+
+from .llm import ChatClient
+from .tools import Toolbox
+
+
+class AgentError(Exception):
+    pass
+
+
+FINAL_NUDGE = "Step limit reached. Give your final answer now, without calling any more tools."
+JSON_NUDGE = "Your reply was not valid JSON. Reply again with ONLY the JSON object, no prose and no code fences."
+
+
+def extract_json(text: str) -> object:
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
+    candidates = [text]
+    candidates += [c.strip() for c in re.findall(r"```(?:json)?\s*(.*?)```", text, flags=re.DOTALL)]
+    for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        start, end = text.find(open_ch), text.rfind(close_ch)
+        if start != -1 and end > start:
+            candidates.append(text[start : end + 1])
+    for c in candidates:
+        try:
+            return json.loads(c)
+        except (json.JSONDecodeError, ValueError):
+            continue
+    raise ValueError("no valid JSON found in reply")
+
+
+def _clean(msg: dict) -> dict:
+    out = {"role": "assistant", "content": msg.get("content")}
+    if msg.get("tool_calls"):
+        out["tool_calls"] = msg["tool_calls"]
+    return out
+
+
+def _run_tool(toolbox: Toolbox, call: dict) -> str:
+    fn = call.get("function") or {}
+    raw = fn.get("arguments", "{}")
+    try:
+        args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return "error: arguments were not valid JSON"
+    if not isinstance(args, dict):
+        return "error: arguments must be a JSON object"
+    return toolbox.call(fn.get("name", ""), args)
+
+
+def _loop(client: ChatClient, model: str, messages: list[dict], toolbox: Toolbox, max_steps: int) -> str:
+    for _ in range(max_steps):
+        msg = client.chat(model, messages, toolbox.schemas())
+        messages.append(_clean(msg))
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return msg.get("content") or ""
+        for call in calls:
+            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": _run_tool(toolbox, call)})
+    messages.append({"role": "user", "content": FINAL_NUDGE})
+    msg = client.chat(model, messages, None)
+    messages.append(_clean(msg))
+    return msg.get("content") or ""
+
+
+def run_agent(client: ChatClient, model: str, system: str, user: str, toolbox: Toolbox, max_steps: int) -> str:
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return _loop(client, model, messages, toolbox, max_steps)
+
+
+def run_json_agent(
+    client: ChatClient, model: str, system: str, user: str, toolbox: Toolbox, max_steps: int, retries: int = 2
+) -> object:
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    text = _loop(client, model, messages, toolbox, max_steps)
+    for attempt in range(retries + 1):
+        try:
+            return extract_json(text)
+        except ValueError:
+            if attempt == retries:
+                break
+            messages.append({"role": "user", "content": JSON_NUDGE})
+            text = _loop(client, model, messages, toolbox, max_steps)
+    raise AgentError(f"model did not return valid JSON after {retries} retries")
