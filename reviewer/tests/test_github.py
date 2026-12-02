@@ -96,10 +96,17 @@ def test_body_only_findings_in_review_body(gh):
     assert len(payload["comments"]) == 1
 
 
-def test_nothing_to_post_is_an_error(gh):
-    with pytest.raises(ValueError):
-        post_pending_review(REF, "h", ReviewResult())
-    assert gh.calls == []
+def test_no_findings_still_posts_a_review_saying_nothing_found(gh):
+    post_pending_review(REF, "h", ReviewResult(rejected=[fnd(), fnd()]))
+    payload = json.loads(gh.posts()[0][1])
+    assert payload["comments"] == []
+    assert "no issues found" in payload["body"].lower() and "2" in payload["body"]
+
+
+def test_no_findings_with_stage_errors_does_not_claim_clean(gh):
+    post_pending_review(REF, "h", ReviewResult(errors=["review of [a.py] failed"]))
+    body = json.loads(gh.posts()[0][1])["body"].lower()
+    assert "no issues found" not in body and "incomplete" in body
 
 
 def test_format_comment_has_severity_comment_and_evidence():

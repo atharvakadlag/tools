@@ -129,6 +129,14 @@ def format_comment(f: Finding) -> str:
 
 
 def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
+    if not result.inline and not result.body_only:
+        if result.errors:
+            return ("Automated first-pass review ran but is incomplete: "
+                    f"{len(result.errors)} stage(s) failed, so absence of comments is not a clean result.")
+        lines = ["Automated first-pass review ran: no issues found."]
+        if result.rejected:
+            lines.append(f"{len(result.rejected)} candidate finding(s) were dropped after verification or below the strictness threshold.")
+        return "\n".join(lines)
     lines = [f"Automated first-pass review: {len(result.inline)} inline comment(s)."]
     if result.body_only:
         lines += ["", "GitHub could not attach inline comments, so all findings are listed here:" if anchored_failed
@@ -139,8 +147,6 @@ def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
 
 
 def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace: bool = False) -> str:
-    if not result.inline and not result.body_only:
-        raise ValueError("nothing to post")
     base = f"repos/{ref.owner}/{ref.repo}/pulls/{ref.number}/reviews"
     viewer = run_gh(["api", "user", "--jq", ".login"]).strip()
     listing = run_gh(["api", base, "--paginate", "--jq", '.[] | select(.state=="PENDING") | "\\(.id)\\t\\(.user.login)"'])

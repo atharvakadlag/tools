@@ -63,10 +63,10 @@ def test_cli_exit_1_when_errors_recorded(env):
     assert cli.main([PR]) == 1
 
 
-def test_cli_nothing_to_post_does_not_call_post(env, capsys):
+def test_cli_no_findings_still_posts_review(env, capsys):
     env["result"] = ReviewResult(head_sha="h")
     assert cli.main([PR, "--post"]) == 0
-    assert env["posted"] == [] and "nothing to post" in capsys.readouterr().out.lower()
+    assert len(env["posted"]) == 1
 
 
 def test_cli_missing_api_key_exits_2(env, monkeypatch, capsys):

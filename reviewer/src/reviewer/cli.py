@@ -85,18 +85,15 @@ def main(argv: list[str] | None = None) -> int:
         print(format_report(result, str(ref)))
 
     if args.post:
-        if not result.inline and not result.body_only:
-            print("\nNothing to post.")
-        else:
-            try:
-                url = post_pending_review(ref, result.head_sha, result, replace=args.replace)
-            except PendingReviewExists as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 2
-            except GhError as exc:
-                print(f"error: could not post review: {exc}", file=sys.stderr)
-                return 2
-            print(f"\nPending review created (only you can see it until you submit): {url}")
+        try:
+            url = post_pending_review(ref, result.head_sha, result, replace=args.replace)
+        except PendingReviewExists as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except GhError as exc:
+            print(f"error: could not post review: {exc}", file=sys.stderr)
+            return 2
+        print(f"\nPending review created (only you can see it until you submit): {url}")
     elif not args.json:
         print("\nDry run, nothing posted. Re-run with --post to create a pending review.")
     return 1 if result.errors else 0
