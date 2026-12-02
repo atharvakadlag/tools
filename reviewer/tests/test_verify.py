@@ -70,3 +70,10 @@ def test_each_finding_verified_independently_in_order(tmp_path):
 
     confirmed, rejected, _ = run(FakeClient(responder=responder), [fnd(comment="FIRST"), fnd(3, "SECOND")], tmp_path)
     assert [f.comment for f in confirmed] == ["FIRST"] and [f.comment for f in rejected] == ["SECOND"]
+
+
+def test_verifier_rejects_claims_that_rest_on_unconfirmable_library_behaviour(tmp_path):
+    client = FakeClient([verdict("confirmed")])
+    run(client, [fnd()], tmp_path)
+    system = client.calls[0]["messages"][0]["content"].lower()
+    assert "library" in system and "runtime" in system and "cannot confirm" in system
