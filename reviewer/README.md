@@ -61,3 +61,14 @@ Spike results for which Sarvam models handle tool calling and JSON: `docs/spike-
 ## Develop
 
 `.venv/bin/pytest`. Design: `docs/superpowers/specs/`, plan: `docs/superpowers/plans/`.
+
+## Slack trigger (runs on your machine)
+
+`reviewer-slack` listens via Slack Socket Mode (no public URL) and runs `reviewer <pr> --post` locally when you mention the bot or use `/review`.
+
+1. Create a Slack app: enable Socket Mode (app token with `connections:write`), add bot scopes `app_mentions:read` and `chat:write`, subscribe to the `app_mention` event, optionally add a `/review` slash command, and install it.
+2. `pip install -e '.[slack]'`
+3. Set `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SARVAM_API_KEY`, and `REVIEWER_SLACK_USER_ID` (your Slack member ID; comma-separate to allow more). Anyone else is refused.
+4. `reviewer-slack`, then in Slack: `@bot review https://github.com/owner/repo/pull/123`.
+
+It only works while the process is running on your laptop. The review is a pending one, visible only to you until you submit it.

@@ -11,9 +11,11 @@ dependencies = ["httpx"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+slack = ["slack-bolt"]
 
 [project.scripts]
 reviewer = "reviewer.cli:main"
+reviewer-slack = "reviewer.slackbot:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
