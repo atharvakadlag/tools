@@ -59,5 +59,6 @@ class ReviewResult:
     inline: list[Finding] = field(default_factory=list)
     body_only: list[Finding] = field(default_factory=list)
     rejected: list[Finding] = field(default_factory=list)
+    merged: list[Finding] = field(default_factory=list)  # duplicates folded into another finding
     errors: list[str] = field(default_factory=list)
     head_sha: str = ""

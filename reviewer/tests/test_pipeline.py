@@ -165,3 +165,31 @@ def test_same_finding_from_several_stages_is_verified_once(wire):
     result = review_pr(REF, Config(), client)
     assert sum(is_verify(c["messages"]) for c in client.calls) == 1
     assert len(result.inline) == 1
+
+
+def _merge_responder(groups):
+    def responder(model, messages, tools):
+        system = messages[0]["content"]
+        if is_verify(messages):
+            return reply(json.dumps({"verdict": "confirmed", "reason": "checked"}))
+        if "same underlying issue" in system:
+            return reply(json.dumps({"groups": groups}))
+        return reply(json.dumps({"findings": [finding(line=1, comment="Dropped on rerun"), finding(line=2, comment="Entirely different words here")]}))
+    return responder
+
+
+def test_confirmed_duplicates_are_merged_by_the_verifier_model(wire):
+    result = review_pr(REF, Config(passes=[]), FakeClient(responder=_merge_responder([[0, 1]])))
+    assert len(result.inline) == 1 and len(result.merged) == 1
+    assert "Also reported at" in result.inline[0].comment
+    assert result.rejected == []  # merged-away findings are not rejections
+
+
+def test_merge_failure_keeps_everything_and_reports_it(wire):
+    def responder(model, messages, tools):
+        if "same underlying issue" in messages[0]["content"]:
+            raise RuntimeError("boom")
+        return _merge_responder([])(model, messages, tools)
+    result = review_pr(REF, Config(passes=[]), FakeClient(responder=responder))
+    assert len(result.inline) == 2 and result.merged == []
+    assert any("merge step failed" in e for e in result.errors)

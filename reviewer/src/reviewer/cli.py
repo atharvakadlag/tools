@@ -34,6 +34,9 @@ def format_report(result: ReviewResult, ref: str) -> str:
         for f in result.rejected:
             why = f.verify_reason or "below strictness threshold"
             out.append(f"  {_line(f)}  {f.comment[:80]}  — {why}")
+    if result.merged:
+        out += ["", f"Merged into another finding ({len(result.merged)}):"]
+        out += [f"  {_line(f)}" for f in result.merged]
     if result.errors:
         out += ["", f"Errors ({len(result.errors)}):"] + [f"  {e}" for e in result.errors]
     return "\n".join(out)

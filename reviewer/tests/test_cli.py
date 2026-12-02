@@ -133,3 +133,9 @@ def test_watch_needs_an_api_key(wenv, monkeypatch, capsys):
 def test_watch_rejects_a_tiny_interval(wenv, capsys):
     assert cli.main(["watch", "--interval", "5"]) == 2
     assert "interval" in capsys.readouterr().err
+
+
+def test_report_lists_merged_duplicates(capsys):
+    res = ReviewResult(inline=[fnd()], merged=[Finding("b.py", 9, "high", 0.9, "bug", "Same thing", "x", True, "ok")], head_sha="h")
+    out = cli.format_report(res, "o/r#1")
+    assert "Merged into another finding (1)" in out and "b.py:9" in out
