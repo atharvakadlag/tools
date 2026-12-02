@@ -63,6 +63,7 @@ Spike results for which Sarvam models handle tool calling and JSON: `docs/spike-
 ```bash
 SARVAM_API_KEY=... reviewer watch                 # every 5 minutes, until Ctrl-C
 reviewer watch --once                              # one poll, then exit (good for cron/launchd)
+reviewer watch --skip-existing                     # first poll only records your open PRs; reviews just what changes after
 reviewer watch --dry-run                           # review but post nothing
 reviewer watch --include-drafts --interval 600
 ```

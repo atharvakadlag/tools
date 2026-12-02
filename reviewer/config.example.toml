@@ -14,13 +14,13 @@ context_tokens = 60000  # budget per file group (sarvam-105b has 128K)
 passes = ["siblings", "claims", "behaviour"]
 
 [review]
-model = "sarvam-105b"
+model = "glm5.3"
 base_url = "https://api.sarvam.ai/v2/chat/completions"
 header = "api-subscription-key"
 max_tokens = 32000  # reasoning models need room; replies cut off at the limit are nudged to answer
 
-[verify]            # defaults to the [review] settings
-# model = "glm5.3"
+[verify]            # defaults to the [review] settings; a different model makes different mistakes
+model = "gemma4"
 
 # Strictness. Profiles are looked up by the review model name, else default_profile.
 [profiles.default]
@@ -30,5 +30,5 @@ categories_deny = []          # e.g. ["style"]
 # categories_allow = ["bug", "security"]
 
 [profiles."glm5.3"]
-min_severity = "medium"
-min_confidence = 0.6
+min_severity = "low"      # low keeps logging/clutter findings; raise it if the output is noisy
+min_confidence = 0.5

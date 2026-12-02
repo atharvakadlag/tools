@@ -128,3 +128,32 @@ def test_keyboard_interrupt_stops_the_loop_cleanly(env):
     def stop(_):
         raise KeyboardInterrupt
     watch.watch(Config(), object(), None, env["path"], interval=30, sleep=stop, log=env["logs"].append)
+
+
+def test_baseline_records_open_prs_without_reviewing_them(env):
+    assert once(env, baseline=True) == 0 and env["reviewed"] == [] and env["posted"] == []
+    assert json.loads(env["path"].read_text())["acme/widgets#1"]["head"] == "h1"
+    assert once(env) == 0  # same head: still nothing to do
+    env["prs"] = [(A, "h2")]
+    assert once(env) == 1  # a real push after the baseline is reviewed
+
+
+def test_baseline_does_not_touch_prs_already_in_state(env):
+    once(env)  # reviewed and posted h1
+    env["prs"] = [(A, "h2"), (B, "h9")]
+    once(env, baseline=True)
+    # A's new push is reviewed even in baseline mode (a second time); only the unseen B is baselined.
+    assert env["reviewed"] == ["acme/widgets#1", "acme/widgets#1"]
+    assert json.loads(env["path"].read_text())["acme/widgets#2"]["head"] == "h9"
+
+
+def test_loop_baselines_only_the_first_poll_so_later_new_prs_are_reviewed(env):
+    polls = {"n": 0}
+
+    def sleep(_):
+        polls["n"] += 1
+        env["prs"] = [(A, "h1"), (B, "h2")]  # a new PR appears after the first poll
+
+    watch.watch(Config(), object(), None, env["path"], interval=30, sleep=sleep, max_loops=2,
+                baseline=True, log=env["logs"].append)
+    assert env["reviewed"] == ["acme/widgets#2"]

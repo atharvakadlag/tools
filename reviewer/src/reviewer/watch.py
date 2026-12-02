@@ -18,7 +18,7 @@ from .pipeline import review_pr
 DEFAULT_STATE_PATH = Path.home() / ".local" / "state" / "reviewer" / "watch.json"
 
 # What a state entry says happened for a head commit.
-POSTED, DRY, SKIPPED = "posted", "dry", "skipped"
+POSTED, DRY, SKIPPED, SEEN = "posted", "dry", "skipped", "seen"  # SEEN: recorded by a baseline, never reviewed
 
 
 def _stderr_log(msg: str) -> None:
@@ -50,9 +50,10 @@ def _needs_review(entry: dict | None, head: str, post: bool) -> bool:
 
 
 def watch_once(cfg: Config, client: ChatClient, verify_client: ChatClient | None, state_path: Path, *,
-               post: bool = True, include_drafts: bool = False,
+               post: bool = True, include_drafts: bool = False, baseline: bool = False,
                log: Callable[[str], None] = _stderr_log) -> int:
-    """One poll. Returns how many PRs were reviewed. A failure on one PR never stops the others."""
+    """One poll. Returns how many PRs were reviewed. A failure on one PR never stops the others.
+    `baseline` records PRs not seen before at their current head without reviewing them; a changed head still is."""
     try:
         prs = list_my_open_prs(include_drafts=include_drafts)
     except GhError as exc:
@@ -62,6 +63,11 @@ def watch_once(cfg: Config, client: ChatClient, verify_client: ChatClient | None
     reviewed = 0
     for ref, head in prs:
         key = str(ref)
+        if baseline and key not in state:
+            state[key] = {"head": head, "mode": SEEN}
+            save_state(state_path, state)
+            log(f"{key}: baseline, not reviewing {head[:7]}")
+            continue
         if not _needs_review(state.get(key), head, post):
             continue
         log(f"{key}: reviewing {head[:7]}")
@@ -93,13 +99,14 @@ def watch_once(cfg: Config, client: ChatClient, verify_client: ChatClient | None
 
 
 def watch(cfg: Config, client: ChatClient, verify_client: ChatClient | None, state_path: Path, *,
-          interval: int = 300, post: bool = True, include_drafts: bool = False,
+          interval: int = 300, post: bool = True, include_drafts: bool = False, baseline: bool = False,
           sleep: Callable[[float], None] = time.sleep, max_loops: int | None = None,
           log: Callable[[str], None] = _stderr_log) -> None:
     loops = 0
     try:
         while True:
-            watch_once(cfg, client, verify_client, state_path, post=post, include_drafts=include_drafts, log=log)
+            watch_once(cfg, client, verify_client, state_path, post=post, include_drafts=include_drafts,
+                       baseline=baseline and loops == 0, log=log)  # only the first poll is a baseline
             loops += 1
             if max_loops is not None and loops >= max_loops:
                 return
