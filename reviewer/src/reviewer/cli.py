@@ -8,12 +8,12 @@ import os
 import sys
 from pathlib import Path
 
-from .config import load_config
+from .config import load_config, mode_configs
 from .github import GhError, PendingReviewExists, parse_pr_ref, post_pending_review
 from .llm import SarvamClient
 from .models import Finding, ReviewResult
 from .pipeline import review_pr
-from .watch import DEFAULT_STATE_PATH, watch, watch_once
+from .watch import DEFAULT_STATE_PATH, Mode, watch, watch_once
 
 
 def _line(f: Finding) -> str:
@@ -53,13 +53,10 @@ MIN_INTERVAL = 30
 
 
 def watch_main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="reviewer watch", description="Review your own open PRs whenever a new commit lands.")
-    parser.add_argument("--interval", type=int, default=300, help=f"seconds between polls (default 300, min {MIN_INTERVAL})")
+    parser = argparse.ArgumentParser(prog="reviewer watch", description="Review a PR when you comment its trigger command on it (see `trigger` and `[modes]` in the config).")
+    parser.add_argument("--interval", type=int, default=60, help=f"seconds between polls (default 60, min {MIN_INTERVAL})")
     parser.add_argument("--once", action="store_true", help="poll once and exit")
     parser.add_argument("--dry-run", action="store_true", help="review but do not post")
-    parser.add_argument("--include-drafts", action="store_true", help="also review draft PRs")
-    parser.add_argument("--skip-existing", action="store_true",
-                        help="on the first poll, record your open PRs without reviewing them; only later pushes and new PRs are reviewed")
     parser.add_argument("--state", help=f"state file (default {DEFAULT_STATE_PATH})")
     parser.add_argument("--config", help="path to config.toml")
     try:
@@ -78,13 +75,15 @@ def watch_main(argv: list[str]) -> int:
     except (ValueError, OSError) as exc:
         print(f"error: bad config: {exc}", file=sys.stderr)
         return 2
-    client, verify_client = _clients(cfg, key)
+    modes = []
+    for name, trigger, mode_cfg in mode_configs(cfg):
+        client, verify_client = _clients(mode_cfg, key)
+        modes.append(Mode(name, trigger, mode_cfg, client, verify_client))
     state_path = Path(args.state) if args.state else DEFAULT_STATE_PATH
-    kw = {"post": not args.dry_run, "include_drafts": args.include_drafts, "baseline": args.skip_existing}
     if args.once:
-        watch_once(cfg, client, verify_client, state_path, **kw)
+        watch_once(modes, state_path, post=not args.dry_run)
     else:
-        watch(cfg, client, verify_client, state_path, interval=args.interval, **kw)
+        watch(modes, state_path, interval=args.interval, post=not args.dry_run)
     return 0
 
 

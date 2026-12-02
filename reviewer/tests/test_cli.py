@@ -102,20 +102,23 @@ def wenv(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "SarvamClient", lambda *a, **kw: object())
     monkeypatch.setattr(cli, "watch_once", lambda *a, **kw: state["once"].append((a, kw)) or 0)
     monkeypatch.setattr(cli, "watch", lambda *a, **kw: state["loop"].append((a, kw)))
+    monkeypatch.setattr(cli, "load_config", lambda path: __import__("reviewer.config", fromlist=["Config"]).Config())
     state["tmp"] = tmp_path
     return state
 
 
-def test_watch_once_posts_by_default(wenv):
+def test_watch_once_posts_by_default_with_a_mode_per_trigger(wenv):
     assert cli.main(["watch", "--once", "--state", str(wenv["tmp"] / "s.json")]) == 0
-    (_, kw), = wenv["once"]
-    assert kw["post"] is True and kw["include_drafts"] is False and wenv["loop"] == []
+    (args, kw), = wenv["once"]
+    assert kw["post"] is True and wenv["loop"] == []
+    assert [(m.name, m.trigger) for m in args[0]] == [("full", "/run-atharva-review"), ("flash", "/run-atharva-rerview")]
+    assert args[0][1].cfg.review.model == "deepseekv4.1-flash-1017" and args[0][1].cfg.passes == []
 
 
-def test_watch_dry_run_and_drafts_flags(wenv):
-    cli.main(["watch", "--once", "--dry-run", "--include-drafts"])
+def test_watch_dry_run_flag(wenv):
+    cli.main(["watch", "--once", "--dry-run"])
     (_, kw), = wenv["once"]
-    assert kw["post"] is False and kw["include_drafts"] is True
+    assert kw["post"] is False
 
 
 def test_watch_without_once_loops_with_the_interval(wenv):
@@ -139,11 +142,3 @@ def test_report_lists_merged_duplicates(capsys):
     res = ReviewResult(inline=[fnd()], merged=[Finding("b.py", 9, "high", 0.9, "bug", "Same thing", "x", True, "ok")], head_sha="h")
     out = cli.format_report(res, "o/r#1")
     assert "Merged into another finding (1)" in out and "b.py:9" in out
-
-
-def test_watch_skip_existing_flag_sets_baseline(wenv):
-    cli.main(["watch", "--once", "--skip-existing"])
-    (_, kw), = wenv["once"]
-    assert kw["baseline"] is True
-    cli.main(["watch", "--once"])
-    assert wenv["once"][1][1]["baseline"] is False

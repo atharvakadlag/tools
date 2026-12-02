@@ -63,3 +63,38 @@ def test_max_tokens_default_and_override(tmp_path):
     assert load_config(None).review.max_tokens == 32000
     cfg = load_config(write(tmp_path, '[review]\nmax_tokens = 8000\n'))
     assert cfg.review.max_tokens == 8000 and cfg.verify.max_tokens == 8000
+
+
+def test_default_modes_full_trigger_and_flash():
+    from reviewer.config import Config, mode_configs
+    cfg = Config()
+    modes = {name: (trigger, c) for name, trigger, c in mode_configs(cfg)}
+    assert modes["full"][0] == "/run-atharva-review" and modes["full"][1].review.model == cfg.review.model
+    trigger, flash = modes["flash"]
+    assert trigger == "/run-atharva-rerview"
+    assert flash.review.model == flash.verify.model == "deepseekv4.1-flash-1017" and flash.passes == []
+    assert cfg.review.model != "deepseekv4.1-flash-1017"  # deriving a mode never mutates the base config
+
+
+def test_modes_come_from_toml(tmp_path):
+    from reviewer.config import load_config, mode_configs
+    p = tmp_path / "c.toml"
+    p.write_text('trigger = "/go"\n[review]\nmodel = "glm5.3"\n[modes.flash]\ntrigger = "/quick"\nmodel = "gemma4"\npasses = ["claims"]\n'
+                 '[modes.slow]\ntrigger = "/slow"\nmodel = "glm5.3"\nverify_model = "gemma4"\n')
+    got = {n: (t, c) for n, t, c in mode_configs(load_config(p))}
+    assert got["full"][0] == "/go" and got["flash"][0] == "/quick" and got["slow"][0] == "/slow"
+    assert got["flash"][1].review.model == got["flash"][1].verify.model == "gemma4" and got["flash"][1].passes == ["claims"]
+    assert got["slow"][1].verify.model == "gemma4" and got["slow"][1].review.model == "glm5.3"
+
+
+def test_bad_mode_config_is_rejected(tmp_path):
+    from reviewer.config import load_config
+    for text in ['trigger = "nope"\n',                                         # must start with /
+                 '[modes.a]\ntrigger = "/x"\n',                                  # model missing
+                 '[modes.a]\ntrigger = "/run-atharva-review"\nmodel = "m"\n',    # clashes with the main trigger
+                 '[modes.a]\ntrigger = "/x"\nmodel = "m"\npasses = ["nope"]\n',  # unknown pass
+                 '[modes.a]\ntrigger = "/x"\nmodel = "m"\nbogus = 1\n']:         # unknown key
+        p = tmp_path / "c.toml"
+        p.write_text(text)
+        with pytest.raises(ValueError):
+            load_config(p)

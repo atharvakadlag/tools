@@ -132,16 +132,17 @@ def format_comment(f: Finding) -> str:
 AUTOMATED_PREFIX = "Automated first-pass review"
 
 
-def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
+def _review_body(result: ReviewResult, anchored_failed: bool = False, label: str = "") -> str:
+    head = f"{AUTOMATED_PREFIX} ({label})" if label else AUTOMATED_PREFIX
     if not result.inline and not result.body_only:
         if result.errors:
-            return (f"{AUTOMATED_PREFIX} ran but is incomplete: "
+            return (f"{head} ran but is incomplete: "
                     f"{len(result.errors)} stage(s) failed, so absence of comments is not a clean result.")
-        lines = [f"{AUTOMATED_PREFIX} ran: no issues found."]
+        lines = [f"{head} ran: no issues found."]
         if result.rejected:
             lines.append(f"{len(result.rejected)} candidate finding(s) were dropped after verification or below the strictness threshold.")
         return "\n".join(lines)
-    lines = [f"{AUTOMATED_PREFIX}: {len(result.inline)} inline comment(s)."]
+    lines = [f"{head}: {len(result.inline)} inline comment(s)."]
     if result.body_only:
         lines += ["", "GitHub could not attach inline comments, so all findings are listed here:" if anchored_failed
                   else "Findings that could not be attached to a changed line:"]
@@ -150,7 +151,8 @@ def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
     return "\n".join(lines)
 
 
-def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace: bool | str = False) -> str:
+def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace: bool | str = False,
+                        label: str = "") -> str:
     """Create a PENDING review. `replace`: False refuses if you already have one; True deletes it first;
     "automated" deletes it only if this tool wrote it, and refuses if it is hand-written."""
     base = f"repos/{ref.owner}/{ref.repo}/pulls/{ref.number}/reviews"
@@ -170,7 +172,7 @@ def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace
         run_gh(["api", "-X", "DELETE", f"{base}/{review_id}"])
     payload = {
         "commit_id": head_sha,
-        "body": _review_body(result),
+        "body": _review_body(result, label=label),
         "comments": [{"path": f.file, "line": f.line, "side": "RIGHT", "body": format_comment(f)} for f in result.inline],
     }
     try:
@@ -180,24 +182,28 @@ def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace
             raise
         # GitHub rejects the whole review if any inline anchor is invalid: keep every finding by moving them to the body.
         moved = ReviewResult(inline=[], body_only=result.body_only + result.inline)
-        payload = {"commit_id": head_sha, "body": _review_body(moved, anchored_failed=True), "comments": []}
+        payload = {"commit_id": head_sha, "body": _review_body(moved, anchored_failed=True, label=label), "comments": []}
         out = run_gh(["api", base, "-X", "POST", "--input", "-"], input=json.dumps(payload))
     return json.loads(out)["html_url"]
 
 
-def list_my_open_prs(include_drafts: bool = False) -> list[tuple[PRRef, str]]:
-    """Your open pull requests in any repo, each with its current head commit. Drafts are skipped by default."""
-    found = json.loads(run_gh(["search", "prs", "--author", "@me", "--state", "open",
-                               "--json", "number,repository,isDraft", "--limit", "200"]))
+def viewer_login() -> str:
+    return run_gh(["api", "user", "--jq", ".login"]).strip()
+
+
+def list_prs_commented_by_me() -> list[tuple[PRRef, str]]:
+    """Open PRs you have commented on, in any repo, each with its updatedAt (changes on any new activity)."""
+    found = json.loads(run_gh(["search", "prs", "--commenter", "@me", "--state", "open",
+                               "--json", "number,repository,updatedAt", "--limit", "200"]))
     out = []
     for item in found:
-        if item.get("isDraft") and not include_drafts:
-            continue
         owner, _, repo = item["repository"]["nameWithOwner"].partition("/")
-        try:
-            sha = run_gh(["pr", "view", str(item["number"]), "-R", f"{owner}/{repo}",
-                          "--json", "headRefOid", "--jq", ".headRefOid"]).strip()
-        except GhError:
-            continue
-        out.append((PRRef(owner, repo, item["number"]), sha))
+        out.append((PRRef(owner, repo, item["number"]), item.get("updatedAt") or ""))
     return out
+
+
+def list_pr_comments(ref: PRRef) -> list[dict]:
+    """The PR's conversation comments as {id, user, created_at, body}."""
+    raw = run_gh(["api", f"repos/{ref.owner}/{ref.repo}/issues/{ref.number}/comments", "--paginate",
+                  "--jq", ".[] | {id: .id, user: .user.login, created_at: .created_at, body: .body}"])
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]

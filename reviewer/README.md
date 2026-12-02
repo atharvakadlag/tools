@@ -56,21 +56,30 @@ Spike results for which Sarvam models handle tool calling and JSON: `docs/spike-
 - Tools are read-only and sandboxed to the checkout (no `..`, absolute paths, or escaping symlinks); no shell execution of PR code.
 - PR text, diffs and repo files are treated as untrusted input to the model.
 
-## Watch your own PRs
+## Watch: review when you comment
 
-`reviewer watch` polls your open, non-draft PRs (any repo `gh` can see) and reviews each new head commit once, creating a *pending* review that only you can see.
+`reviewer watch` does nothing on its own. It polls the PRs you have commented on and reviews one only when **you** comment a trigger command on it. The review is a *pending* one that only you can see.
+
+| Comment | Runs |
+|---|---|
+| `/run-atharva-review` | the full pipeline (your `[review]`/`[verify]` models, passes, merge) |
+| `/run-atharva-rerview` | `flash`: DeepSeek V4 Flash (`deepseekv4.1-flash-1017`) for both review and verify, no cross-file passes |
 
 ```bash
-SARVAM_API_KEY=... reviewer watch                 # every 5 minutes, until Ctrl-C
-reviewer watch --once                              # one poll, then exit (good for cron/launchd)
-reviewer watch --skip-existing                     # first poll only records your open PRs; reviews just what changes after
-reviewer watch --dry-run                           # review but post nothing
-reviewer watch --include-drafts --interval 600
+SARVAM_API_KEY=... reviewer watch            # polls every 60s until Ctrl-C
+reviewer watch --once                         # one poll, then exit
+reviewer watch --dry-run                      # review but post nothing
 ```
 
-- It remembers the reviewed head commit in `~/.local/state/reviewer/watch.json` (`--state` to move it), so a restart does not repeat work.
-- On a new push it replaces only a pending review this tool wrote (its body starts "Automated first-pass review"). If you have your own pending review on that PR it leaves it alone and says so in the log.
-- A failure on one PR is logged and retried next poll; it never stops the others. Log lines go to stderr.
+- Put the command alone on the first line of the comment (text after it is fine). Quoted or mid-sentence uses do not count, and neither does anyone else's comment, even on your own PR.
+- Comments written before the watcher first ran are ignored. Each trigger comment is handled once; a review that keeps failing is given up on after 3 tries.
+- GitHub allows one pending review per person per PR, so running both commands on a PR leaves the later review pending, and its body says which mode wrote it (`Automated first-pass review (flash: deepseekv4.1-flash-1017)`). A new run replaces only a pending review this tool wrote; a hand-written one is left alone.
+- State lives in `~/.local/state/reviewer/watch.json` (`--state` to move it). Commands and modes are set in the config (`trigger`, `[modes.<name>]`; see `config.example.toml`).
+- Only conversation comments count, not inline review comments.
+
+### Run it in the background (macOS)
+
+`scripts/launchd.sh install` sets up a launchd job (`com.atharva.reviewer-watch`) that starts at login and restarts if it dies. It reads the Sarvam key from `~/Desktop/sarvamai/.env` at start-up (override with `REVIEWER_ENV_FILE` / `REVIEWER_KEY_VAR`), so the key is never written to the plist. `scripts/launchd.sh status|logs|uninstall`. Logs: `~/.local/state/reviewer/watch.log` (not rotated).
 
 ## Not built yet
 

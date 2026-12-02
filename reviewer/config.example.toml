@@ -12,6 +12,14 @@ context_tokens = 60000  # budget per file group (sarvam-105b has 128K)
 #   behaviour - what the caller sees when the option is on/off/silently ignored; overwritten values
 # Remove a name to turn that pass off; [] runs only the per-file review.
 passes = ["siblings", "claims", "behaviour"]
+trigger = "/run-atharva-review"   # PR comment that runs this full pipeline in `reviewer watch`
+
+# Extra review modes for `reviewer watch`: each has its own trigger comment. Anything unset inherits the above.
+# This is the built-in default; edit or add more. verify_model defaults to model.
+[modes.flash]
+trigger = "/run-atharva-rerview"
+model = "deepseekv4.1-flash-1017"
+passes = []
 
 [review]
 model = "glm5.3"

@@ -1,6 +1,7 @@
 """TOML config with per-model strictness profiles."""
 from __future__ import annotations
 
+import copy
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,23 @@ class StageConfig:
 PASS_NAMES = ("siblings", "claims", "behaviour")
 
 
+DEFAULT_TRIGGER = "/run-atharva-review"
+
+
+@dataclass
+class ModeConfig:
+    """A named way to run a review, chosen by the trigger comment. Anything unset inherits the main config."""
+    trigger: str
+    model: str                       # reviews with it, and verifies with it unless verify_model is set
+    verify_model: str | None = None
+    passes: list[str] | None = None  # None inherits the main config's passes
+
+
+def _default_modes() -> dict[str, ModeConfig]:
+    # A quick second opinion: one model end to end, per-file review only.
+    return {"flash": ModeConfig(trigger="/run-atharva-rerview", model="deepseekv4.1-flash-1017", passes=[])}
+
+
 @dataclass
 class Config:
     review: StageConfig = field(default_factory=StageConfig)
@@ -54,9 +72,48 @@ class Config:
     concurrency: int = 3
     context_tokens: int = 60000
     passes: list[str] = field(default_factory=lambda: list(PASS_NAMES))
+    trigger: str = DEFAULT_TRIGGER   # the PR comment that runs the full pipeline (watch mode)
+    modes: dict[str, ModeConfig] = field(default_factory=_default_modes)
 
     def profile_for(self, model: str) -> Profile:
         return self.profiles.get(model) or self.profiles[self.default_profile]
+
+
+def mode_configs(cfg: Config) -> list[tuple[str, str, Config]]:
+    """(name, trigger, config) for the full pipeline and every extra mode, each a copy: the base is never mutated."""
+    out = [("full", cfg.trigger, cfg)]
+    for name, mode in cfg.modes.items():
+        derived = copy.deepcopy(cfg)
+        derived.review.model = mode.model
+        derived.verify.model = mode.verify_model or mode.model
+        if mode.passes is not None:
+            derived.passes = list(mode.passes)
+        out.append((name, mode.trigger, derived))
+    return out
+
+
+def _check_trigger(trigger: object, where: str) -> str:
+    if not isinstance(trigger, str) or not trigger.startswith("/") or len(trigger) < 2 or any(c.isspace() for c in trigger):
+        raise ValueError(f"{where}: trigger must be a slash command without spaces, like /run-review (got {trigger!r})")
+    return trigger
+
+
+def _modes(raw: dict) -> dict[str, ModeConfig]:
+    modes = {}
+    for name, m in raw.items():
+        unknown = set(m) - {"trigger", "model", "verify_model", "passes"}
+        if unknown:
+            raise ValueError(f"[modes.{name}]: unknown keys {sorted(unknown)}")
+        if "model" not in m or "trigger" not in m:
+            raise ValueError(f"[modes.{name}] needs both trigger and model")
+        passes = m.get("passes")
+        if passes is not None:
+            bad = [n for n in passes if n not in PASS_NAMES]
+            if bad:
+                raise ValueError(f"[modes.{name}]: unknown passes {bad}; known: {list(PASS_NAMES)}")
+            passes = list(passes)
+        modes[name] = ModeConfig(_check_trigger(m["trigger"], f"[modes.{name}]"), m["model"], m.get("verify_model"), passes)
+    return modes
 
 
 def _profile(raw: dict) -> Profile:
@@ -93,4 +150,11 @@ def load_config(path: Path | None) -> Config:
         if unknown:
             raise ValueError(f"unknown passes {unknown}; known: {list(PASS_NAMES)}")
         cfg.passes = list(raw["passes"])
+    if "trigger" in raw:
+        cfg.trigger = _check_trigger(raw["trigger"], "trigger")
+    if "modes" in raw:
+        cfg.modes = _modes(raw["modes"])
+    triggers = [cfg.trigger] + [m.trigger for m in cfg.modes.values()]
+    if len(set(triggers)) != len(triggers):
+        raise ValueError(f"each mode needs its own trigger; got {triggers}")
     return cfg

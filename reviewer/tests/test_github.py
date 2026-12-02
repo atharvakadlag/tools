@@ -273,22 +273,38 @@ def test_replace_automated_treats_unknown_body_as_hand_written(monkeypatch):
         post_pending_review(REF, "h", ReviewResult(inline=[fnd()]), replace="automated")
 
 
-def test_list_my_open_prs_skips_drafts_and_reads_head_shas(monkeypatch):
+def test_viewer_login_and_commented_prs(monkeypatch):
     def fake(args, input=None):
+        if args[:2] == ["api", "user"]:
+            return "me\n"
         if args[:2] == ["search", "prs"]:
-            assert "--author" in args and "@me" in args
-            return json.dumps([
-                {"number": 1, "repository": {"nameWithOwner": "acme/widgets"}, "isDraft": False},
-                {"number": 2, "repository": {"nameWithOwner": "acme/widgets"}, "isDraft": True},
-                {"number": 3, "repository": {"nameWithOwner": "acme/gadgets"}, "isDraft": False},
-            ])
-        if args[:2] == ["pr", "view"]:
-            if args[2] == "3":
-                raise github.GhError("gone")
-            return f"sha{args[2]}\n"
+            assert "--commenter" in args and "@me" in args and "--state" in args
+            return json.dumps([{"number": 5, "repository": {"nameWithOwner": "acme/widgets"}, "updatedAt": "2026-12-02T10:00:00Z"}])
         raise AssertionError(args)
 
     monkeypatch.setattr(github, "run_gh", fake)
-    assert github.list_my_open_prs() == [(PRRef("acme", "widgets", 1), "sha1")]
-    got = github.list_my_open_prs(include_drafts=True)
-    assert got == [(PRRef("acme", "widgets", 1), "sha1"), (PRRef("acme", "widgets", 2), "sha2")]
+    assert github.viewer_login() == "me"
+    assert github.list_prs_commented_by_me() == [(PRRef("acme", "widgets", 5), "2026-12-02T10:00:00Z")]
+
+
+def test_list_pr_comments_parses_json_lines(monkeypatch):
+    lines = [json.dumps({"id": 1, "user": "me", "created_at": "2026-12-02T10:00:00Z", "body": "/run-atharva-review\nplease"}),
+             json.dumps({"id": 2, "user": "bot[bot]", "created_at": "2026-12-02T10:01:00Z", "body": "hi"})]
+    seen = {}
+
+    def fake(args, input=None):
+        seen["args"] = args
+        return "\n".join(lines) + "\n"
+
+    monkeypatch.setattr(github, "run_gh", fake)
+    got = github.list_pr_comments(REF)
+    assert [c["id"] for c in got] == [1, 2] and got[0]["body"].startswith("/run-atharva-review")
+    assert "repos/acme/widgets/issues/7/comments" in seen["args"] and "--paginate" in seen["args"]
+
+
+def test_label_goes_in_the_review_body_without_breaking_replace_recognition(gh):
+    post_pending_review(REF, "h", ReviewResult(inline=[fnd()]), label="flash: deepseekv4.1-flash-1017")
+    body = json.loads(gh.posts()[0][1])["body"]
+    assert body.startswith("Automated first-pass review (flash: deepseekv4.1-flash-1017)")
+    post_pending_review(REF, "h", ReviewResult(), label="flash")
+    assert json.loads(gh.posts()[1][1])["body"].startswith("Automated first-pass review (flash) ran: no issues found")
