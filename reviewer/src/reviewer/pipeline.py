@@ -1,0 +1,35 @@
+"""The core: PR reference in, ReviewResult out. No CLI assumptions live here."""
+from __future__ import annotations
+
+from . import github
+from .config import Config
+from .diff import group_files
+from .filter import apply_profile, dedupe, split_anchorable
+from .llm import ChatClient
+from .models import PRRef, ReviewResult
+from .review import review_groups
+from .tools import Toolbox
+from .verify import verify_findings
+
+
+def review_pr(ref: PRRef, cfg: Config, client: ChatClient, verify_client: ChatClient | None = None) -> ReviewResult:
+    pr = github.fetch_pr(ref, cfg.ignore)
+    if not pr.files:
+        return ReviewResult(head_sha=pr.head_sha)
+
+    with github.checkout_pr(ref, base_sha=pr.base_sha) as root:
+        pr.convention_files = github.read_conventions(root)
+        toolbox = Toolbox(root, base_sha=pr.base_sha)
+        groups = group_files(pr.files, cfg.context_tokens)
+        found, review_errors = review_groups(pr, groups, client, cfg, toolbox)
+        confirmed, rejected, verify_errors = verify_findings(pr, found, verify_client or client, cfg, toolbox)
+
+    kept, filtered = apply_profile(confirmed, cfg.profile_for(cfg.review.model))
+    inline, body_only = split_anchorable(dedupe(kept), pr.files)
+    return ReviewResult(
+        inline=inline,
+        body_only=body_only,
+        rejected=rejected + filtered,
+        errors=review_errors + verify_errors,
+        head_sha=pr.head_sha,
+    )

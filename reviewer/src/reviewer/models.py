@@ -59,3 +59,4 @@ class ReviewResult:
     body_only: list[Finding] = field(default_factory=list)
     rejected: list[Finding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    head_sha: str = ""

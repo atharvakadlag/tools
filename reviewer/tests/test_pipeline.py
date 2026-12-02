@@ -1,0 +1,102 @@
+import json
+from contextlib import contextmanager
+
+import pytest
+
+from reviewer import github
+from reviewer.config import Config
+from reviewer.models import FileDiff, PRData, PRRef
+from reviewer.pipeline import review_pr
+from tests.fakes import FakeClient, reply
+
+REF = PRRef("acme", "widgets", 7)
+
+
+def fd(path):
+    return FileDiff(path, "modified", f"MARK_{path}\n    1| +x\n    2| +y", frozenset({1, 2}), 20)
+
+
+def make_pr(*paths):
+    return PRData(REF, "title", "body", "base1", "head1", [fd(p) for p in paths])
+
+
+def finding(**kw):
+    return {**{"file": "a.py", "line": 2, "severity": "high", "confidence": 0.9, "category": "bug",
+               "comment": "Division by zero", "evidence": "reads b"}, **kw}
+
+
+def is_verify(messages):
+    return "sceptical" in messages[0]["content"]
+
+
+@pytest.fixture
+def wire(monkeypatch, tmp_path):
+    state = {"checkouts": 0, "pr": make_pr("a.py")}
+
+    @contextmanager
+    def fake_checkout(ref, base_sha=None, clone_url=None):
+        state["checkouts"] += 1
+        (tmp_path / "CLAUDE.md").write_text("conventions here")
+        yield tmp_path
+
+    monkeypatch.setattr(github, "fetch_pr", lambda ref, ignore: state["pr"])
+    monkeypatch.setattr(github, "checkout_pr", fake_checkout)
+    return state
+
+
+def client_with(findings, verdict="confirmed"):
+    def responder(model, messages, tools):
+        if is_verify(messages):
+            return reply(json.dumps({"verdict": verdict, "reason": "checked"}))
+        return reply(json.dumps({"findings": findings}))
+
+    return FakeClient(responder=responder)
+
+
+def test_pipeline_runs_stages_in_order(wire):
+    client = client_with([finding()])
+    result = review_pr(REF, Config(), client)
+    assert [is_verify(c["messages"]) for c in client.calls] == [False, True]
+    assert len(result.inline) == 1 and result.inline[0].verified is True
+    assert result.head_sha == "head1" and result.errors == []
+    assert "conventions here" in client.calls[0]["messages"][1]["content"]
+
+
+def test_only_ignored_files_makes_no_model_calls(wire):
+    wire["pr"] = make_pr()
+    client = FakeClient()
+    result = review_pr(REF, Config(), client)
+    assert client.calls == [] and wire["checkouts"] == 0
+    assert result.inline == [] and result.errors == [] and result.head_sha == "head1"
+
+
+def test_rejected_findings_reported_not_posted(wire):
+    result = review_pr(REF, Config(), client_with([finding()], verdict="rejected"))
+    assert result.inline == [] and result.body_only == []
+    assert len(result.rejected) == 1 and result.rejected[0].verify_reason == "checked"
+
+
+def test_profile_filtered_findings_go_to_rejected(wire):
+    result = review_pr(REF, Config(), client_with([finding(confidence=0.1)]))
+    assert result.inline == [] and len(result.rejected) == 1
+
+
+def test_line_outside_diff_becomes_body_only(wire):
+    result = review_pr(REF, Config(), client_with([finding(line=500)]))
+    assert result.inline == [] and [f.line for f in result.body_only] == [500]
+
+
+def test_review_errors_are_collected_and_other_work_continues(wire):
+    wire["pr"] = make_pr("a.py", "b.py")
+    cfg = Config()
+    cfg.context_tokens = 25  # forces one file per group
+
+    def responder(model, messages, tools):
+        if is_verify(messages):
+            return reply(json.dumps({"verdict": "confirmed", "reason": "ok"}))
+        if "MARK_a.py" in messages[1]["content"]:
+            return reply("not json")
+        return reply(json.dumps({"findings": [finding(file="b.py")]}))
+
+    result = review_pr(REF, cfg, FakeClient(responder=responder))
+    assert [f.file for f in result.inline] == ["b.py"] and len(result.errors) == 1
