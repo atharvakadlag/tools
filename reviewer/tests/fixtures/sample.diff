@@ -1,0 +1,51 @@
+diff --git a/src/app.py b/src/app.py
+index 1111111..2222222 100644
+--- a/src/app.py
++++ b/src/app.py
+@@ -40,5 +40,7 @@ def main():
+ a = 1
+ b = 2
++c = 3
++d = 4
+ e = 5
+-old = 6
++new = 6
+ f = 7
+diff --git a/docs/new.md b/docs/new.md
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/docs/new.md
+@@ -0,0 +1,2 @@
++# Title
++text
+diff --git a/old.txt b/old.txt
+deleted file mode 100644
+index 4444444..0000000
+--- a/old.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-x
+-y
+diff --git a/lib/a.py b/lib/b.py
+similarity index 90%
+rename from lib/a.py
+rename to lib/b.py
+index 5555555..6666666 100644
+--- a/lib/a.py
++++ b/lib/b.py
+@@ -1,2 +1,2 @@
+ keep
+-before
++after
+diff --git a/img.png b/img.png
+index 7777777..8888888 100644
+Binary files a/img.png and b/img.png differ
+diff --git a/package-lock.json b/package-lock.json
+index 9999999..aaaaaaa 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,2 +1,2 @@
+ {
+-  "v": 1
++  "v": 2
