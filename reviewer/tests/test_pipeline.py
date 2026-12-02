@@ -55,7 +55,7 @@ def client_with(findings, verdict="confirmed"):
 
 def test_pipeline_runs_stages_in_order(wire):
     client = client_with([finding()])
-    result = review_pr(REF, Config(), client)
+    result = review_pr(REF, Config(passes=[]), client)
     assert [is_verify(c["messages"]) for c in client.calls] == [False, True]
     assert len(result.inline) == 1 and result.inline[0].verified is True
     assert result.head_sha == "head1" and result.errors == []
@@ -88,7 +88,7 @@ def test_line_outside_diff_becomes_body_only(wire):
 
 def test_review_errors_are_collected_and_other_work_continues(wire):
     wire["pr"] = make_pr("a.py", "b.py")
-    cfg = Config()
+    cfg = Config(passes=[])
     cfg.context_tokens = 25  # forces one file per group
 
     def responder(model, messages, tools):
@@ -123,3 +123,45 @@ def test_large_pr_with_only_ignored_files_makes_no_model_calls(wire, monkeypatch
     client = FakeClient()
     result = review_pr(REF, Config(), client)
     assert client.calls == [] and result.inline == []
+
+
+def test_pass_findings_are_verified_like_any_other(wire):
+    def responder(model, messages, tools):
+        if is_verify(messages):
+            return reply(json.dumps({"verdict": "confirmed", "reason": "checked"}))
+        found = [finding(comment="Sibling missing in rerun")] if "THIS PASS: sibling fields" in messages[0]["content"] else []
+        return reply(json.dumps({"findings": found}))
+
+    client = FakeClient(responder=responder)
+    result = review_pr(REF, Config(passes=["siblings"]), client)
+    assert [f.comment for f in result.inline] == ["Sibling missing in rerun"], result
+    assert result.inline[0].verified is True
+    assert sum(is_verify(c["messages"]) for c in client.calls) == 1
+
+
+def test_pass_finding_rejected_by_verifier_is_not_posted(wire):
+    def responder(model, messages, tools):
+        if is_verify(messages):
+            return reply(json.dumps({"verdict": "rejected", "reason": "not real"}))
+        found = [finding()] if "THIS PASS: claims" in messages[0]["content"] else []
+        return reply(json.dumps({"findings": found}))
+
+    result = review_pr(REF, Config(passes=["claims"]), FakeClient(responder=responder))
+    assert result.inline == [] and len(result.rejected) == 1
+
+
+def test_pass_errors_are_collected(wire):
+    def responder(model, messages, tools):
+        if "THIS PASS" in messages[0]["content"]:
+            raise RuntimeError("boom")
+        return reply(json.dumps({"findings": []}))
+
+    result = review_pr(REF, Config(passes=["claims"]), FakeClient(responder=responder))
+    assert any("claims" in e and "boom" in e for e in result.errors)
+
+
+def test_same_finding_from_several_stages_is_verified_once(wire):
+    client = client_with([finding()])  # the group review and all three passes report it
+    result = review_pr(REF, Config(), client)
+    assert sum(is_verify(c["messages"]) for c in client.calls) == 1
+    assert len(result.inline) == 1

@@ -26,3 +26,10 @@ categories_deny = []          # e.g. ["style"]
 [profiles."glm5.3"]
 min_severity = "medium"
 min_confidence = 0.6
+
+# Whole-PR passes that run besides the per-file review, each one agent looking across files:
+#   siblings  - a new field/flag is missing wherever its closest existing sibling is handled
+#   claims    - the PR description's and added comments' claims against the code and tests
+#   behaviour - what the caller sees when the option is on/off/silently ignored; overwritten values
+# Remove a name to turn that pass off; [] runs only the per-file review.
+passes = ["siblings", "claims", "behaviour"]

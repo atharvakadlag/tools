@@ -39,6 +39,10 @@ class StageConfig:
     max_tokens: int = 32000
 
 
+#: Whole-PR passes that run besides the per-file-group review (see passes.py).
+PASS_NAMES = ("siblings", "claims", "behaviour")
+
+
 @dataclass
 class Config:
     review: StageConfig = field(default_factory=StageConfig)
@@ -49,6 +53,7 @@ class Config:
     max_steps: int = 15
     concurrency: int = 3
     context_tokens: int = 60000
+    passes: list[str] = field(default_factory=lambda: list(PASS_NAMES))
 
     def profile_for(self, model: str) -> Profile:
         return self.profiles.get(model) or self.profiles[self.default_profile]
@@ -83,4 +88,9 @@ def load_config(path: Path | None) -> Config:
     for key in ("ignore", "max_steps", "concurrency", "context_tokens"):
         if key in raw:
             setattr(cfg, key, raw[key])
+    if "passes" in raw:
+        unknown = [n for n in raw["passes"] if n not in PASS_NAMES]
+        if unknown:
+            raise ValueError(f"unknown passes {unknown}; known: {list(PASS_NAMES)}")
+        cfg.passes = list(raw["passes"])
     return cfg

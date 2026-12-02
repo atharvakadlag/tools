@@ -37,6 +37,7 @@ disproved and what your strictness setting hid.
 - `[review]` and `[verify]` each take a `model`, `base_url`, `header`. Defaults: `sarvam-105b` on `/v2/chat/completions`.
 - **Strictness** lives in `[profiles.<name>]` (`min_severity`, `min_confidence`, `categories_allow`/`categories_deny`).
   The profile named after the review model is used, else `default_profile`. Change models without touching code.
+- `passes` lists the whole-PR passes (siblings, claims, behaviour) that run besides the per-file review; the review prompt also checks requirements, logging, clutter and backward compatibility.
 - `context_tokens` sets how large a file group may be; `concurrency` and `max_steps` bound the agents.
 - `ignore` globs (lockfiles, generated, vendored, minified by default) never reach the model.
 

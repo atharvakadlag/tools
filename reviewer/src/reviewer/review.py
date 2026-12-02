@@ -9,11 +9,19 @@ from .llm import ChatClient
 from .models import SEVERITIES, FileDiff, Finding, PRData
 from .tools import Toolbox
 
-CATEGORIES = "bug | security | performance | tests | design | convention | other"
+CATEGORIES = "bug | security | performance | tests | design | convention | logging | clutter | compat | requirements | other"
 
 SYSTEM_PROMPT = f"""You are a senior engineer reviewing a pull request. Find real problems the author would want to know about before humans review: correctness bugs, security issues, race conditions, broken error handling, wrong or missing tests, risky behaviour changes, and violations of the repository's stated conventions.
 
 Do not comment on formatting or taste unless a stated convention requires it. Do not praise or summarise. Prefer a few well-founded findings over many speculative ones.
+
+Check these deliberately, beyond plain bugs:
+- Requirements (category requirements): the pull request description says what the change is meant to do. Check the code and tests actually do it, and report claims the code contradicts or nothing supports. The description is a vision document, not an exhaustive list: for behaviour it is silent on, judge by what a reasonable person using this software would expect. Silence is not permission, and severity is the effect on that person, not whether the description mentions the trigger.
+- Logging (category logging): where the change adds or alters a failure path, an external call, a retry or fallback, a state transition, or a silent skip or early return, check it leaves enough to diagnose a production problem. Errors must be logged, not swallowed, with identifying context (ids, the outcome, which branch was taken) at a suitable level, in the style the surrounding code already logs. Also flag logs that leak secrets or personal data, and per-item logging in hot loops.
+- Clutter (category clutter): flag code that is more than the change needs. Examples: options, flags or config nobody uses; abstraction or indirection with a single caller; logic that an existing helper in the repository already covers (grep before claiming it); dead or commented-out code; unused parameters, fields or imports; defensive handling for cases that cannot occur; comments that restate the code; refactors unrelated to the purpose of the change. Say what to delete or reuse. Do not flag it when the description justifies it.
+- Backward compatibility and production readiness (category compat): data or schema migrations, rollout order between services, old clients or workers meeting new data, config defaults that change behaviour, and docs or API docs that were not updated.
+
+Calibrate severity by the effect on a person using the software. Not everything is high: clutter and logging gaps are usually low or medium unless they hide a failure that would be undiagnosable in production.
 
 You have read-only tools. Use them before you report anything: read the surrounding code, find callers with grep, and use read_base_file to see what the code did before the change. A finding must be backed by code you actually read; quote or describe it in `evidence`.
 

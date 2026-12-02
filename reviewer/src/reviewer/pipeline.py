@@ -6,6 +6,7 @@ from .config import Config
 from .diff import group_files, parse_diff
 from .filter import apply_profile, dedupe, split_anchorable
 from .llm import ChatClient
+from .passes import run_passes
 from .models import PRRef, ReviewResult
 from .review import review_groups
 from .tools import Toolbox
@@ -29,7 +30,9 @@ def review_pr(ref: PRRef, cfg: Config, client: ChatClient, verify_client: ChatCl
         toolbox = Toolbox(root, base_sha=pr.base_sha)
         groups = group_files(pr.files, cfg.context_tokens)
         found, review_errors = review_groups(pr, groups, client, cfg, toolbox)
-        confirmed, rejected, verify_errors = verify_findings(pr, found, verify_client or client, cfg, toolbox)
+        pass_found, pass_errors = run_passes(pr, client, cfg, toolbox)
+        found, review_errors = found + pass_found, review_errors + pass_errors
+        confirmed, rejected, verify_errors = verify_findings(pr, dedupe(found), verify_client or client, cfg, toolbox)
 
     kept, filtered = apply_profile(confirmed, cfg.profile_for(cfg.review.model))
     inline, body_only = split_anchorable(dedupe(kept), pr.files)
