@@ -96,3 +96,10 @@ def test_runs_one_agent_per_group_with_review_model(tmp_path):
     run(client, p, [[p.files[0]], [p.files[1]]], tmp_path, cfg)
     assert len(client.calls) == 2
     assert {c["model"] for c in client.calls} == {"glm5.3"}
+
+
+def test_huge_pr_description_is_capped(tmp_path):
+    p = pr("a.py", body="B" * 100_000)
+    client = FakeClient([answer()])
+    run(client, p, [p.files], tmp_path)
+    assert len(client.calls[0]["messages"][1]["content"]) < 20_000

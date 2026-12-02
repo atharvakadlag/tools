@@ -117,3 +117,9 @@ def test_grep_paths_are_clean_on_every_line(repo):
     out = Toolbox(repo).call("grep", {"pattern": "l1|def foo|hello"})
     assert out.count("\n") >= 2
     assert all(not line.startswith("./") for line in out.splitlines())
+
+
+def test_read_file_numbers_lines_by_newline_only(repo):
+    (repo / "ff.txt").write_text("a\x0cb\nc\n")
+    out = Toolbox(repo).call("read_file", {"path": "ff.txt"})
+    assert out.split("\n")[0].startswith("1: a") and out.split("\n")[1] == "2: c"

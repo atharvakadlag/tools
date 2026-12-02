@@ -100,3 +100,26 @@ def test_review_errors_are_collected_and_other_work_continues(wire):
 
     result = review_pr(REF, cfg, FakeClient(responder=responder))
     assert [f.file for f in result.inline] == ["b.py"] and len(result.errors) == 1
+
+
+def test_large_pr_falls_back_to_local_diff(wire, monkeypatch):
+    wire["pr"] = PRData(REF, "title", "body", "base1", "head1", [], diff_unavailable=True)
+    calls = []
+    monkeypatch.setattr(github, "merge_base", lambda ref, base, head: calls.append("mb") or "mbsha")
+    monkeypatch.setattr(github, "fetch_commit", lambda root, sha: calls.append(("fetch", sha)))
+    monkeypatch.setattr(github, "local_diff", lambda root, mb: calls.append(("diff", mb)) or
+                        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,3 @@\n x\n+y\n+z\n")
+    client = client_with([finding(line=2)])
+    result = review_pr(REF, Config(), client)
+    assert calls == ["mb", ("fetch", "mbsha"), ("diff", "mbsha")]
+    assert len(result.inline) == 1 and result.head_sha == "head1"
+
+
+def test_large_pr_with_only_ignored_files_makes_no_model_calls(wire, monkeypatch):
+    wire["pr"] = PRData(REF, "title", "body", "base1", "head1", [], diff_unavailable=True)
+    monkeypatch.setattr(github, "merge_base", lambda *a: "mb")
+    monkeypatch.setattr(github, "fetch_commit", lambda *a: None)
+    monkeypatch.setattr(github, "local_diff", lambda *a: "diff --git a/yarn.lock b/yarn.lock\n--- a/yarn.lock\n+++ b/yarn.lock\n@@ -1 +1 @@\n-a\n+b\n")
+    client = FakeClient()
+    result = review_pr(REF, Config(), client)
+    assert client.calls == [] and result.inline == []

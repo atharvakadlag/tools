@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from . import github
 from .config import Config
-from .diff import group_files
+from .diff import group_files, parse_diff
 from .filter import apply_profile, dedupe, split_anchorable
 from .llm import ChatClient
 from .models import PRRef, ReviewResult
@@ -14,10 +14,17 @@ from .verify import verify_findings
 
 def review_pr(ref: PRRef, cfg: Config, client: ChatClient, verify_client: ChatClient | None = None) -> ReviewResult:
     pr = github.fetch_pr(ref, cfg.ignore)
-    if not pr.files:
+    if not pr.files and not pr.diff_unavailable:
         return ReviewResult(head_sha=pr.head_sha)
 
     with github.checkout_pr(ref, base_sha=pr.base_sha) as root:
+        if pr.diff_unavailable:  # GitHub refused a very large diff: rebuild it from the checkout
+            mb = github.merge_base(ref, pr.base_sha, pr.head_sha)
+            github.fetch_commit(root, mb)
+            pr.files = parse_diff(github.local_diff(root, mb), cfg.ignore)
+            pr.base_sha = mb
+            if not pr.files:
+                return ReviewResult(head_sha=pr.head_sha)
         pr.convention_files = github.read_conventions(root)
         toolbox = Toolbox(root, base_sha=pr.base_sha)
         groups = group_files(pr.files, cfg.context_tokens)

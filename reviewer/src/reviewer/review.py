@@ -26,10 +26,11 @@ Reply with ONLY a JSON object, no prose and no code fences:
 `comment` says what is wrong and why it matters, and suggests a fix, in a few sentences. Use {{"findings": []}} if there is nothing worth reporting."""
 
 MAX_CONVENTION_CHARS = 4000
+MAX_BODY_CHARS = 8000
 
 
 def build_user_prompt(pr: PRData, group: list[FileDiff]) -> str:
-    parts = [f"<pr_title>{pr.title}</pr_title>", f"<pr_description>\n{pr.body}\n</pr_description>"]
+    parts = [f"<pr_title>{pr.title}</pr_title>", f"<pr_description>\n{pr.body[:MAX_BODY_CHARS]}\n</pr_description>"]
     for name, text in pr.convention_files.items():
         parts.append(f"<repo_convention_file name=\"{name}\">\n{text[:MAX_CONVENTION_CHARS]}\n</repo_convention_file>")
     parts.append("Files to review (other files in this PR are reviewed separately; you may read them with your tools):")

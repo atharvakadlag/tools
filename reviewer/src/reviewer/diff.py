@@ -7,8 +7,48 @@ from pathlib import PurePosixPath
 
 from .models import FileDiff
 
+MAX_LINE_CHARS = 2000
+_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _ANNOTATED = re.compile(r"^\s*(\d+)\| ")
+
+
+def _lines(text: str) -> list[str]:
+    """Split on newlines only (str.splitlines also splits on \\x0c, \\u2028, ...), dropping a trailing CR."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+def _clip(line: str) -> str:
+    return line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + " ...[line truncated]"
+
+
+def _unquote(path: str) -> str:
+    """Undo git's C-style quoting ("caf\\303\\251") of paths with non-ASCII or special characters."""
+    if not (len(path) >= 2 and path.startswith('"') and path.endswith('"')):
+        return path
+    s, out, i = path[1:-1], bytearray(), 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n in "01234567":
+                j, digits = i + 1, ""
+                while j < len(s) and len(digits) < 3 and s[j] in "01234567":
+                    digits += s[j]
+                    j += 1
+                out.append(int(digits, 8) & 255)
+                i = j
+                continue
+            if n in _ESCAPES:
+                out.append(_ESCAPES[n])
+                i += 2
+                continue
+        out += c.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", "replace")
 
 
 def _tokens(text: str) -> int:
@@ -21,7 +61,7 @@ def _ignored(path: str, patterns: list[str]) -> bool:
 
 
 def _anchorable(annotated: str) -> frozenset[int]:
-    return frozenset(int(m.group(1)) for line in annotated.splitlines() if (m := _ANNOTATED.match(line)))
+    return frozenset(int(m.group(1)) for line in _lines(annotated) if (m := _ANNOTATED.match(line)))
 
 
 def _parse_block(block: list[str]) -> tuple[str, str, str] | None:
@@ -43,9 +83,9 @@ def _parse_block(block: list[str]) -> tuple[str, str, str] | None:
         elif line.startswith("rename to "):
             status = "renamed"
         elif line.startswith("--- "):
-            old_path = line[4:].strip()
+            old_path = _unquote(line[4:].strip())
         elif line.startswith("+++ "):
-            new_path = line[4:].strip()
+            new_path = _unquote(line[4:].strip())
     if new_path and new_path != "/dev/null":
         path = new_path[2:] if new_path.startswith("b/") else new_path
     elif old_path and old_path != "/dev/null":
@@ -61,21 +101,21 @@ def _parse_block(block: list[str]) -> tuple[str, str, str] | None:
             new_line = int(m.group(1))
             out.append(line)
         elif line.startswith("+"):
-            out.append(f"{new_line:>5}| {line}")
+            out.append(f"{new_line:>5}| {_clip(line)}")
             new_line += 1
         elif line.startswith("-"):
-            out.append(f"{'':>5}| {line}")
+            out.append(f"{'':>5}| {_clip(line)}")
         elif line.startswith("\\"):
             out.append(line)
         else:
-            out.append(f"{new_line:>5}| {line if line else ' '}")
+            out.append(f"{new_line:>5}| {_clip(line) if line else ' '}")
             new_line += 1
     return path, status, "\n".join(out)
 
 
 def parse_diff(raw: str, ignore: list[str]) -> list[FileDiff]:
     blocks: list[list[str]] = []
-    for line in raw.splitlines():
+    for line in _lines(raw):
         if line.startswith("diff --git "):
             blocks.append([line])
         elif blocks:
@@ -94,7 +134,7 @@ def parse_diff(raw: str, ignore: list[str]) -> list[FileDiff]:
 
 def _split_hunks(text: str) -> list[list[str]]:
     hunks: list[list[str]] = []
-    for line in text.splitlines():
+    for line in _lines(text):
         if line.startswith("@@") or not hunks:
             hunks.append([line])
         else:

@@ -38,6 +38,7 @@ class PRData:
     head_sha: str
     files: list[FileDiff]
     convention_files: dict[str, str] = field(default_factory=dict)
+    diff_unavailable: bool = False  # GitHub refused the diff (too large); the pipeline rebuilds it locally
 
 
 @dataclass

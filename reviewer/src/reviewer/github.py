@@ -59,12 +59,30 @@ def parse_pr_ref(s: str, default_repo: str | None = None) -> PRRef:
 def fetch_pr(ref: PRRef, ignore: list[str]) -> PRData:
     repo = f"{ref.owner}/{ref.repo}"
     meta = json.loads(run_gh(["pr", "view", str(ref.number), "-R", repo, "--json", "title,body,baseRefOid,headRefOid"]))
-    raw_diff = run_gh(["pr", "diff", str(ref.number), "-R", repo])
-    return PRData(
-        ref=ref, title=meta.get("title") or "", body=meta.get("body") or "",
-        base_sha=meta["baseRefOid"], head_sha=meta["headRefOid"],
-        files=parse_diff(raw_diff, ignore),
-    )
+    common = dict(ref=ref, title=meta.get("title") or "", body=meta.get("body") or "",
+                  base_sha=meta["baseRefOid"], head_sha=meta["headRefOid"])
+    try:
+        raw_diff = run_gh(["pr", "diff", str(ref.number), "-R", repo])
+    except GhError as exc:
+        if any(marker in str(exc) for marker in ("406", "too_large", "exceeded the maximum")):
+            return PRData(**common, files=[], diff_unavailable=True)
+        raise
+    return PRData(**common, files=parse_diff(raw_diff, ignore))
+
+
+def merge_base(ref: PRRef, base_sha: str, head_sha: str) -> str:
+    out = run_gh(["api", f"repos/{ref.owner}/{ref.repo}/compare/{base_sha}...{head_sha}", "--jq", ".merge_base_commit.sha"])
+    return out.strip()
+
+
+def fetch_commit(root: Path, sha: str) -> None:
+    _git(["-C", str(root), "fetch", "-q", "--depth", "1", "origin", sha])
+
+
+def local_diff(root: Path, merge_base_sha: str) -> str:
+    """Diff from the merge base to the checked-out head; used when GitHub refuses a very large diff."""
+    return _git(["-C", str(root), "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "-M",
+                 merge_base_sha, "HEAD"])
 
 
 @contextmanager
@@ -110,10 +128,11 @@ def format_comment(f: Finding) -> str:
     return "\n".join(parts)
 
 
-def _review_body(result: ReviewResult) -> str:
+def _review_body(result: ReviewResult, anchored_failed: bool = False) -> str:
     lines = [f"Automated first-pass review: {len(result.inline)} inline comment(s)."]
     if result.body_only:
-        lines += ["", "Findings that could not be attached to a changed line:"]
+        lines += ["", "GitHub could not attach inline comments, so all findings are listed here:" if anchored_failed
+                  else "Findings that could not be attached to a changed line:"]
         for f in result.body_only:
             lines.append(f"- **{f.severity}** `{f.file}:{f.line}` — {f.comment}")
     return "\n".join(lines)
@@ -135,5 +154,13 @@ def post_pending_review(ref: PRRef, head_sha: str, result: ReviewResult, replace
         "body": _review_body(result),
         "comments": [{"path": f.file, "line": f.line, "side": "RIGHT", "body": format_comment(f)} for f in result.inline],
     }
-    out = run_gh(["api", base, "-X", "POST", "--input", "-"], input=json.dumps(payload))
+    try:
+        out = run_gh(["api", base, "-X", "POST", "--input", "-"], input=json.dumps(payload))
+    except GhError:
+        if not payload["comments"]:
+            raise
+        # GitHub rejects the whole review if any inline anchor is invalid: keep every finding by moving them to the body.
+        moved = ReviewResult(inline=[], body_only=result.body_only + result.inline)
+        payload = {"commit_id": head_sha, "body": _review_body(moved, anchored_failed=True), "comments": []}
+        out = run_gh(["api", base, "-X", "POST", "--input", "-"], input=json.dumps(payload))
     return json.loads(out)["html_url"]

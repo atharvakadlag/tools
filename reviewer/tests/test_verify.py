@@ -77,3 +77,14 @@ def test_verifier_rejects_claims_that_rest_on_unconfirmable_library_behaviour(tm
     run(client, [fnd()], tmp_path)
     system = client.calls[0]["messages"][0]["content"].lower()
     assert "library" in system and "runtime" in system and "cannot confirm" in system
+
+
+def test_verify_prompt_diff_is_bounded_and_keeps_the_finding_line(tmp_path):
+    big = "\n".join(f"{n:>5}| +filler line number {n}" for n in range(1, 20001))
+    pr = PRData(PRRef("o", "r", 1), "t", "body", "base", "head", [FileDiff("a.py", "modified", big, frozenset(range(1, 20001)), len(big) // 4)])
+    cfg = Config()
+    cfg.context_tokens = 2000
+    client = FakeClient([verdict("confirmed")])
+    verify_findings(pr, [fnd(line=15000)], client, cfg, Toolbox(tmp_path))
+    user = client.calls[0]["messages"][1]["content"]
+    assert len(user) < 2000 * 4 and "filler line number 15000" in user and "truncated" in user

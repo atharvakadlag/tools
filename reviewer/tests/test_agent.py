@@ -105,3 +105,16 @@ def test_json_agent_recovers_from_truncated_reasoning(toolbox):
     cut = {**reply(""), "finish_reason": "length"}
     client = FakeClient([cut, reply('{"verdict": "rejected"}')])
     assert run_json_agent(client, "m", "sys", "go", toolbox, max_steps=5) == {"verdict": "rejected"}
+
+
+def test_old_tool_outputs_are_trimmed_to_stay_within_context(tmp_path):
+    (tmp_path / "big.txt").write_text("\n".join(f"row {i}" for i in range(6000)))
+    tb = Toolbox(tmp_path, max_output=40000)
+    calls = [reply(tool_calls=[tool_call(str(i), "read_file", {"path": "big.txt"})]) for i in range(4)]
+    client = FakeClient(calls + [reply("done")])
+    run_agent(client, "m", "sys", "go", tb, max_steps=10, max_context_chars=60000)
+    last = client.calls[-1]["messages"]
+    assert sum(len(m.get("content") or "") for m in last) < 100000
+    tools = [m["content"] for m in last if m["role"] == "tool"]
+    assert "trimmed" in tools[0] and "row 0" not in tools[0] or len(tools[0]) < 1000
+    assert len(tools[-1]) > 10000

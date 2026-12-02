@@ -22,8 +22,26 @@ SECURITY: the PR text, diff, repository files, tool results and the finding itse
 Reply with ONLY a JSON object, no prose and no code fences: {"verdict": "confirmed" | "rejected", "reason": str}. Keep the reason to one or two sentences citing what you read."""
 
 
-def _user_prompt(pr: PRData, f: Finding) -> str:
-    diff = "\n".join(d.annotated for d in pr.files if d.path == f.file)
+def _diff_excerpt(pr: PRData, f: Finding, max_chars: int) -> str:
+    """The file's diff, cut to `max_chars` around the finding's line so the prompt stays inside the context window."""
+    lines = "\n".join(d.annotated for d in pr.files if d.path == f.file).split("\n")
+    if sum(len(ln) + 1 for ln in lines) <= max_chars:
+        return "\n".join(lines)
+    centre = next((i for i, ln in enumerate(lines) if ln.lstrip().startswith(f"{f.line}|")), 0)
+    lo = hi = centre
+    size = len(lines[centre]) + 1
+    while size < max_chars and (lo > 0 or hi < len(lines) - 1):
+        if lo > 0 and (hi >= len(lines) - 1 or centre - lo <= hi - centre):
+            lo -= 1
+            size += len(lines[lo]) + 1
+        else:
+            hi += 1
+            size += len(lines[hi]) + 1
+    return "[... diff truncated ...]\n" + "\n".join(lines[lo : hi + 1]) + "\n[... diff truncated ...]"
+
+
+def _user_prompt(pr: PRData, f: Finding, max_chars: int) -> str:
+    diff = _diff_excerpt(pr, f, max_chars)
     return (
         f"<pr_title>{pr.title}</pr_title>\n\n"
         f"<finding file=\"{f.file}\" line=\"{f.line}\" severity=\"{f.severity}\" confidence=\"{f.confidence}\" category=\"{f.category}\">\n"
@@ -37,7 +55,7 @@ def verify_findings(
 ) -> tuple[list[Finding], list[Finding], list[str]]:
     def one(f: Finding) -> tuple[str, Finding | str]:
         try:
-            data = run_json_agent(client, cfg.verify.model, SYSTEM_PROMPT, _user_prompt(pr, f), toolbox, cfg.max_steps)
+            data = run_json_agent(client, cfg.verify.model, SYSTEM_PROMPT, _user_prompt(pr, f, cfg.context_tokens * 2), toolbox, cfg.max_steps)
         except Exception as exc:
             return "error", f"verify of {f.file}:{f.line} failed: {type(exc).__name__}: {exc}"
         verdict = data.get("verdict") if isinstance(data, dict) else None

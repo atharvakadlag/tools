@@ -76,3 +76,30 @@ def test_single_giant_hunk_is_split_by_lines():
     assert len(pieces) >= 4
     assert all(p.tokens <= budget + 50 for p in pieces)
     assert frozenset().union(*(p.anchorable_lines for p in pieces)) == whole.anchorable_lines
+
+
+def test_form_feed_in_changed_line_does_not_shift_line_numbers():
+    raw = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1,3 +1,4 @@\n one\n+two\x0cstill two\n+three\n four\n"
+    (f,) = parse_diff(raw, [])
+    assert f.anchorable_lines == frozenset({1, 2, 3, 4})
+    assert "    3| +three" in f.annotated.split("\n")
+
+
+def test_unicode_and_other_separators_do_not_split_lines():
+    raw = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,3 @@\n one\n+a b\x85c\x1cd\r\n+z\n two\n"
+    (f,) = parse_diff(raw, [])
+    assert f.anchorable_lines == frozenset({1, 2, 3, 4})
+
+
+def test_quoted_unicode_path_is_unquoted_and_ignore_applies():
+    raw = ('diff --git "a/caf\\303\\251.lock" "b/caf\\303\\251.lock"\n--- "a/caf\\303\\251.lock"\n+++ "b/caf\\303\\251.lock"\n@@ -1 +1 @@\n-a\n+b\n'
+           'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -1 +1 @@\n-a\n+b\n')
+    files = parse_diff(raw, ["*.lock"])
+    assert [f.path for f in files] == ["café.py"]
+
+
+def test_giant_single_line_is_truncated_so_pieces_fit_budget():
+    raw = "diff --git a/data.json b/data.json\n--- a/data.json\n+++ b/data.json\n@@ -0,0 +1,2 @@\n+" + "x" * 1_000_000 + "\n+{}\n"
+    (f,) = parse_diff(raw, [])
+    assert f.tokens < 2000 and "truncated" in f.annotated
+    assert f.anchorable_lines == frozenset({1, 2})

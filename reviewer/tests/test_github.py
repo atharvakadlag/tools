@@ -165,3 +165,79 @@ def test_read_conventions_picks_known_files(tmp_path):
     (tmp_path / "random.txt").write_text("nope")
     found = read_conventions(tmp_path)
     assert found == {"CLAUDE.md": "use tabs", ".github/CODEOWNERS": "* @me"}
+
+
+def test_post_falls_back_to_body_when_inline_comments_rejected(monkeypatch):
+    posts = []
+
+    def fake(args, input=None):
+        if args[:2] == ["api", "user"]:
+            return "me\n"
+        if "POST" in args:
+            payload = json.loads(input)
+            posts.append(payload)
+            if payload["comments"]:
+                raise github.GhError("gh api failed: HTTP 422: Line could not be resolved")
+            return json.dumps({"html_url": "https://github.com/acme/widgets/pull/7#r1"})
+        return ""
+
+    monkeypatch.setattr(github, "run_gh", fake)
+    url = post_pending_review(REF, "h", ReviewResult(inline=[fnd(comment="Division by zero")]))
+    assert url.endswith("#r1") and len(posts) == 2
+    assert posts[1]["comments"] == [] and "Division by zero" in posts[1]["body"] and "a.py:2" in posts[1]["body"]
+
+
+def test_post_raises_when_even_the_body_only_review_fails(monkeypatch):
+    def fake(args, input=None):
+        if "POST" in args:
+            raise github.GhError("gh api failed: HTTP 500")
+        return "me\n" if args[:2] == ["api", "user"] else ""
+
+    monkeypatch.setattr(github, "run_gh", fake)
+    with pytest.raises(github.GhError):
+        post_pending_review(REF, "h", ReviewResult(inline=[fnd()]))
+
+
+def test_fetch_pr_marks_diff_unavailable_when_github_refuses_big_diff(monkeypatch):
+    def fake(args, input=None):
+        if args[:2] == ["pr", "view"]:
+            return json.dumps({"title": "T", "body": "B", "baseRefOid": "b", "headRefOid": "h"})
+        raise github.GhError("gh pr diff failed: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). (Server error: too_large)")
+
+    monkeypatch.setattr(github, "run_gh", fake)
+    pr = fetch_pr(REF, [])
+    assert pr.diff_unavailable is True and pr.files == []
+
+
+def test_fetch_pr_other_diff_errors_still_raise(monkeypatch):
+    def fake(args, input=None):
+        if args[:2] == ["pr", "view"]:
+            return json.dumps({"title": "T", "body": "B", "baseRefOid": "b", "headRefOid": "h"})
+        raise github.GhError("gh pr diff failed: HTTP 401: Bad credentials")
+
+    monkeypatch.setattr(github, "run_gh", fake)
+    with pytest.raises(github.GhError):
+        fetch_pr(REF, [])
+
+
+def test_merge_base_asks_compare_api(monkeypatch):
+    seen = []
+    monkeypatch.setattr(github, "run_gh", lambda a, input=None: seen.append(a) or "mbsha\n")
+    assert github.merge_base(REF, "base1", "head1") == "mbsha"
+    assert seen[0][1] == "repos/acme/widgets/compare/base1...head1"
+
+
+def test_local_diff_between_merge_base_and_head_keeps_unicode_names(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git("init", "-q", "-b", "main", cwd=repo)
+    (repo / "app.py").write_text("a\n")
+    git("add", ".", cwd=repo)
+    git("commit", "-q", "-m", "one", cwd=repo)
+    first = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    (repo / "app.py").write_text("a\nb\n")
+    (repo / "café.txt").write_text("x\n")
+    git("add", ".", cwd=repo)
+    git("commit", "-q", "-m", "two", cwd=repo)
+    out = github.local_diff(repo, first)
+    assert "+++ b/app.py" in out and "+++ b/café.txt" in out

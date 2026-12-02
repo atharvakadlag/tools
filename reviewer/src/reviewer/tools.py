@@ -74,7 +74,10 @@ class Toolbox:
         target = self._resolve(path)
         if not target.is_file():
             raise ToolError(f"not a file: {path}")
-        lines = target.read_text(errors="replace").splitlines()
+        lines = target.read_text(errors="replace").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        lines = [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
         start = max(int(start), 1)
         end = len(lines) if end is None else min(int(end), len(lines))
         return "\n".join(f"{n}: {lines[n - 1]}" for n in range(start, end + 1))
