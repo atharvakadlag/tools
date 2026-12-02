@@ -441,3 +441,25 @@ def test_dry_runs_and_unposted_reviews_are_not_recorded(env):
     env["post_error"] = PendingReviewExists("you already have a pending review")
     once(env, now=LATER)
     assert last_review(env) is None
+
+
+def test_renaming_a_mode_does_not_replay_comments_it_already_handled(env):
+    start(env)
+    env["comments"][A] = [comment(11, body=FLASH_TRIGGER)]
+    env["prs"] = [(A, "u2")]
+    once(env, now=AFTER)
+    renamed = [Mode("full", TRIGGER, FULL_CFG, object(), None),
+               Mode("renamed", FLASH_TRIGGER, FLASH_CFG, object(), None, kind="followup")]
+    env["prs"] = [(A, "u3")]
+    n = watch.watch_once(renamed, env["path"], notify=lambda *a, **k: None, log=env["logs"].append,
+                         now=lambda: datetime.fromisoformat(LATER.replace("Z", "+00:00")))
+    assert n == 0 and len(env["posted"]) == 1
+
+
+def test_state_saved_under_mode_names_is_still_honoured(env):
+    env["path"].write_text(json.dumps({
+        "since": T0, "polled": T0,
+        "prs": {"acme/widgets#1": {"seen": "u1", "modes": {"rerview": {"last": 11, "attempts": 0, "pending": 0}}}}}))
+    env["comments"][A] = [comment(11, body=FLASH_TRIGGER)]
+    env["prs"] = [(A, "u2")]
+    assert once(env, now=AFTER) == 0 and env["posted"] == []

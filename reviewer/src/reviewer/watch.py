@@ -47,6 +47,15 @@ def _pr_url(ref) -> str:
     return f"https://github.com/{ref.owner}/{ref.repo}/pull/{ref.number}"
 
 
+def _mode_state(entry: dict, mode: "Mode") -> dict:
+    """A mode's retry/progress state, keyed by its trigger so renaming a mode never replays old comments.
+    State saved under the mode's name (the older format) is adopted."""
+    modes = entry["modes"]
+    if mode.trigger not in modes:
+        modes[mode.trigger] = modes.pop(mode.name, None) or {"last": 0, "attempts": 0, "pending": 0}
+    return modes[mode.trigger]
+
+
 def _tell(notify: Notify, log: Callable[[str], None], title: str, message: str, url: str | None) -> None:
     try:
         notify(title, message, url)
@@ -183,7 +192,7 @@ def watch_once(modes: list[Mode], state_path: Path, *, post: bool = True, notify
     for ref, updated in prs:
         key = str(ref)
         entry = per_pr.setdefault(key, {"seen": None, "modes": {}})
-        mstates = {m.name: entry["modes"].setdefault(m.name, {"last": 0, "attempts": 0, "pending": 0}) for m in modes}
+        mstates = {m.name: _mode_state(entry, m) for m in modes}
         if entry["seen"] == updated and not any(ms["pending"] for ms in mstates.values()):
             continue  # nothing happened on this PR since the last look
         try:
