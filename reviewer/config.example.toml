@@ -1,0 +1,27 @@
+# ~/.config/reviewer/config.toml  (or pass --config PATH)
+# Auth: set SARVAM_API_KEY in the environment.
+
+default_profile = "default"
+max_steps = 15          # tool-loop steps per agent run
+concurrency = 3         # parallel agents
+context_tokens = 60000  # budget per file group (sarvam-105b has 128K)
+# ignore = ["*.lock", "dist/*"]   # replaces the built-in list
+
+[review]
+model = "sarvam-105b"
+base_url = "https://api.sarvam.ai/v2/chat/completions"
+header = "api-subscription-key"
+
+[verify]            # defaults to the [review] settings
+# model = "glm5.3"
+
+# Strictness. Profiles are looked up by the review model name, else default_profile.
+[profiles.default]
+min_severity = "low"          # nit | low | medium | high | critical
+min_confidence = 0.5          # 0..1
+categories_deny = []          # e.g. ["style"]
+# categories_allow = ["bug", "security"]
+
+[profiles."glm5.3"]
+min_severity = "medium"
+min_confidence = 0.6
