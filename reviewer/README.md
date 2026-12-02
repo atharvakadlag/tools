@@ -48,6 +48,7 @@ Spike results for which Sarvam models handle tool calling and JSON: `docs/spike-
 1. Put PR references, one per line, in `calibration/prs.txt`.
 2. `calibration/run.sh` runs a dry run on each and saves JSON under `calibration/out/<timestamp>/`.
 3. Read the findings and the rejected list, adjust the profile, rerun, and diff the output directories.
+4. `calibration/labels/` holds findings a person judged (valid, intended, wrong) so a config change can be scored against them.
 
 ## Safety
 
